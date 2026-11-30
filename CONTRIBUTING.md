@@ -44,5 +44,8 @@ and every commit message.
 - Commits are not signed.
 - The commit check in CI accepts a commit only when its author and
   committer are the repository's maintainer, the identity of the
-  repository's first commit; a merge made on GitHub is accepted with
-  GitHub as its committer.
+  repository's first commit, or an identity listed in the environment
+  variable `POTKA_COMMIT_IDENTITIES` (one `Name <email>` per line; CI
+  passes it from a repository variable, so no identity is written in a
+  repository); a merge made on GitHub is accepted with GitHub as its
+  committer.

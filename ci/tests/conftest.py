@@ -23,7 +23,10 @@ def isolated_git(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     home = tmp_path_factory.mktemp("home")
     saved = dict(os.environ)
     for key in list(os.environ):
-        if key.startswith(("GIT_", "GITHUB_")) or key == "POTKA_PRIVACY_DENYLIST":
+        if key.startswith(("GIT_", "GITHUB_")) or key in (
+            "POTKA_PRIVACY_DENYLIST",
+            "POTKA_COMMIT_IDENTITIES",
+        ):
             del os.environ[key]
     os.environ.update(
         HOME=str(home),

@@ -147,6 +147,67 @@ def test_a_github_merge_by_another_author_fails(repo: Repo) -> None:
     ]
 
 
+def test_an_identity_from_the_environment_passes(repo: Repo) -> None:
+    repo.commit("A change", author=OTHER)
+    repo.commit("Another change", author=OTHER, committer=MAINTAINER)
+    environ = {commits.IDENTITIES_ENV: f"\n {person_line(OTHER)}\n"}
+    outcome = commits.run(repo.path, "main", None, root_commit=repo.root, environ=environ)
+    assert outcome.status == "passed"
+
+
+def test_a_github_merge_by_an_identity_from_the_environment_passes(repo: Repo) -> None:
+    base = repo.head()
+    side = repo.commit("A change on the branch", author=OTHER)
+    repo.git("update-ref", "HEAD", base)
+    main = repo.commit("A change on main")
+    repo.raw_commit(
+        f"author {person(OTHER)}\ncommitter {person(GITHUB)}\n{SIGNATURE}",
+        b"Merge pull request #1 from example-org/branch\n",
+        parents=[main, side],
+    )
+    environ = {commits.IDENTITIES_ENV: person_line(OTHER)}
+    assert commits.run(repo.path, "main", None, root_commit=repo.root, environ=environ).lines == [
+        "commits: 4 commit(s) checked (the whole history of HEAD (branch main))"
+    ]
+
+
+def test_an_identity_not_in_the_environment_still_fails(repo: Repo) -> None:
+    sha = repo.commit("A change", author=OTHER)
+    environ = {commits.IDENTITIES_ENV: person_line(("Researcher Three", "researcher3@example.com"))}
+    outcome = commits.run(repo.path, "main", None, root_commit=repo.root, environ=environ)
+    assert outcome.lines == [
+        f"commit {sha[:12]}: the author is not the expected identity",
+        f"commit {sha[:12]}: the committer is not the expected identity",
+    ]
+
+
+@pytest.mark.parametrize(
+    "value", ["researcher2@example.com", "Researcher Two researcher2@example.com", "<a@b> x"]
+)
+def test_a_malformed_identity_line_fails_without_its_text(repo: Repo, value: str) -> None:
+    outcome = commits.run(
+        repo.path,
+        "main",
+        None,
+        root_commit=repo.root,
+        environ={commits.IDENTITIES_ENV: f"{person_line(OTHER)}\n{value}"},
+    )
+    assert outcome.status == "failed"
+    assert outcome.lines == ["POTKA_COMMIT_IDENTITIES: line 2 is not 'Name <email>'"]
+
+
+def test_the_identities_are_read_line_by_line() -> None:
+    assert commits.load_identities({}) == set()
+    assert commits.load_identities({commits.IDENTITIES_ENV: " \n"}) == set()
+    assert commits.load_identities(
+        {commits.IDENTITIES_ENV: f"{person_line(OTHER)}\n{person_line(MAINTAINER)}\n"}
+    ) == {OTHER, MAINTAINER}
+
+
+def person_line(identity: tuple[str, str]) -> str:
+    return f"{identity[0]} <{identity[1]}>"
+
+
 def test_a_push_to_main_checks_before_to_after(repo: Repo) -> None:
     foreign = repo.commit("Older, foreign", author=OTHER, committer=MAINTAINER)
     repo.commit("New")

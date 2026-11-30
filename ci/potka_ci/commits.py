@@ -4,16 +4,18 @@ The expected identity is the author of the repository's root commit
 (``ROOT_COMMIT``), read from git when the check runs, so no identity is
 written in the repository; a history with any other root is refused.
 Another repository is checked with its own root commit, given on the
-command line. The commits checked are those of
+command line. More identities are accepted from the environment variable
+``POTKA_COMMIT_IDENTITIES``, one ``Name <email>`` per line (CI passes a
+repository variable); a line of another form fails the check. The commits checked are those of
 :func:`potka_ci.repo.push_range`: on a branch other than main, and in a
 run without a push event, every commit not on main yet
 (``origin/main..AFTER``); on a push to main, the push's ``BEFORE..AFTER``
 (the whole history without a known ``BEFORE``). A shallow checkout is
 refused: its cut-off history could hide commits.
 
-A merge made on github.com is accepted: two or more parents, the expected
+A merge made on github.com is accepted: two or more parents, an expected
 identity as its author, GitHub as its committer; it may carry GitHub's
-signature. Every other commit has the expected identity as its author and
+signature. Every other commit has expected identities as its author and
 its committer and no signature. No commit declares an encoding, holds a
 NUL byte or has a message line that matches one of the patterns of
 ``ci/attribution-patterns`` (``grep -i -E`` in the C locale); a pattern grep
@@ -26,6 +28,7 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -38,10 +41,16 @@ ROOT_COMMIT = "d965926f816f145216a7c6a8e28968675196ed2f"
 GITHUB = ("GitHub", "noreply@github.com")
 MERGE_PARENTS = 2
 PERSON_RE = re.compile(r"^(?P<name>.*) <(?P<email>[^<>]*)> -?\d+ [+-]\d{4}$")
+IDENTITIES_ENV = "POTKA_COMMIT_IDENTITIES"
+IDENTITY_RE = re.compile(r"^(?P<name>[^<>]*[^<>\s]) <(?P<email>[^<>\s]+)>$")
 
 
 class PatternError(Exception):
     """The patterns file holds a pattern the check cannot use."""
+
+
+class IdentityError(Exception):
+    """A line of ``POTKA_COMMIT_IDENTITIES`` is not ``Name <email>``."""
 
 
 @dataclass(frozen=True)
@@ -129,6 +138,31 @@ def matching_pattern(message: str, patterns: list[str]) -> str | None:
     return None
 
 
+def load_identities(environ: Mapping[str, str] | None = None) -> set[tuple[str, str]]:
+    """The identities accepted besides the root commit's author.
+
+    Args:
+        environ: The environment (the process's own when None).
+
+    Returns:
+        ``(name, email)`` of every line; empty without the variable.
+
+    Raises:
+        IdentityError: A line that is not empty is not ``Name <email>``; the
+            error names the line's number, not its text.
+    """
+    value = (os.environ if environ is None else environ).get(IDENTITIES_ENV, "")
+    identities = set()
+    for number, line in enumerate(value.splitlines(), 1):
+        if not line.strip():
+            continue
+        m = IDENTITY_RE.match(line.strip())
+        if not m:
+            raise IdentityError(f"{IDENTITIES_ENV}: line {number} is not 'Name <email>'")
+        identities.add((m.group("name"), m.group("email")))
+    return identities
+
+
 def _person(value: bytes) -> tuple[str, str] | None:
     try:
         m = PERSON_RE.match(value.decode("utf-8"))
@@ -180,12 +214,12 @@ def read_commit(root: Path, sha: str) -> Commit:
     )
 
 
-def check_commit(commit: Commit, expected: tuple[str, str], patterns: list[str]) -> list[str]:
+def check_commit(commit: Commit, expected: set[tuple[str, str]], patterns: list[str]) -> list[str]:
     """Every reason to refuse one commit.
 
     Args:
         commit: The commit.
-        expected: The expected identity, ``(name, email)``.
+        expected: The expected identities, ``(name, email)``.
         patterns: The attribution patterns.
 
     Returns:
@@ -194,11 +228,11 @@ def check_commit(commit: Commit, expected: tuple[str, str], patterns: list[str])
     short = commit.sha[:12]
     found = []
     github_merge = (
-        commit.parents >= MERGE_PARENTS and commit.author == expected and commit.committer == GITHUB
+        commit.parents >= MERGE_PARENTS and commit.author in expected and commit.committer == GITHUB
     )
-    if commit.author != expected:
+    if commit.author not in expected:
         found.append(f"commit {short}: the author is not the expected identity")
-    if commit.committer != expected and not github_merge:
+    if commit.committer not in expected and not github_merge:
         found.append(f"commit {short}: the committer is not the expected identity")
     if commit.signed and not github_merge:
         found.append(f"commit {short}: a signed commit (commits are unsigned)")
@@ -246,6 +280,7 @@ def run(
     after: str = "HEAD",
     root_commit: str = ROOT_COMMIT,
     pushed: bool = True,
+    environ: Mapping[str, str] | None = None,
 ) -> Outcome:
     """Check the commits of the run's range.
 
@@ -256,6 +291,8 @@ def run(
         after: The pushed commit.
         root_commit: The repository's root commit.
         pushed: Whether the run is a push event's.
+        environ: The environment, for ``POTKA_COMMIT_IDENTITIES`` (the
+            process's own when None).
 
     Returns:
         The outcome.
@@ -264,11 +301,11 @@ def run(
         return Outcome("failed", ["a shallow checkout: fetch the whole history"])
     try:
         patterns = load_patterns()
-        expected = expected_identity(root, after, root_commit)
+        expected = {expected_identity(root, after, root_commit)} | load_identities(environ)
         commits, scope = push_range(root, branch, before, after, pushed)
         findings = [
             f for sha in commits for f in check_commit(read_commit(root, sha), expected, patterns)
         ]
-    except (PatternError, GitError) as exc:
+    except (PatternError, IdentityError, GitError) as exc:
         return Outcome("failed", [str(exc)])
     return from_findings(findings, [], f"commits: {len(commits)} commit(s) checked ({scope})")
