@@ -4,8 +4,9 @@ It reports, in the repository's files (tracked, or untracked and not
 ignored: their paths, their contents, and the targets of symbolic links),
 and, for every commit of the run's range (:func:`potka_ci.repo.push_range`:
 on a branch other than main, and in a run without a push event, every
-commit not on main yet; on a push to main, the push's commits), in its
-message, the paths it added and the lines it added:
+commit not on main yet, or not on its base branch yet in a pull request's
+run; on a push to main, the push's commits), in its message, the paths it
+added and the lines it added:
 
 * e-mail addresses outside the RFC 2606 domains (example.com, example.org,
   example.net and their subdomains; the .test, .example, .invalid and
@@ -60,6 +61,7 @@ from pathlib import Path, PurePosixPath
 from potka_ci.outcome import Outcome, from_findings
 from potka_ci.repo import (
     EMPTY_TREE,
+    MAIN,
     GitError,
     display_path,
     git,
@@ -524,6 +526,7 @@ def run(
     after: str = "HEAD",
     environ: dict[str, str] | None = None,
     pushed: bool = True,
+    base: str = MAIN,
 ) -> Outcome:
     """Scan the repository's files and the history of the run's range.
 
@@ -534,6 +537,7 @@ def run(
         after: The pushed commit.
         environ: The environment (the process's own when None).
         pushed: Whether the run is a push event's.
+        base: The branch whose commits are not scanned again.
 
     Returns:
         The outcome.
@@ -541,7 +545,7 @@ def run(
     if git(root, ["rev-parse", "--is-shallow-repository"]).strip() != "false":
         return Outcome("failed", ["a shallow checkout: fetch the whole history"])
     try:
-        commits, scope = push_range(root, branch, before, after, pushed)
+        commits, scope = push_range(root, branch, before, after, pushed, base)
     except GitError as exc:
         return Outcome("failed", [str(exc)])
     denylist = load_denylist(environ)

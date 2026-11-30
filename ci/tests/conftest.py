@@ -11,6 +11,9 @@ import pytest
 
 MAINTAINER = ("Researcher One", "researcher1@example.com")
 OTHER = ("Researcher Two", "researcher2@example.com")
+TEAMMATE = ("Researcher Three", "researcher3@example.com")
+# The variables of the machine that a check would read: the denylist and a team's identities.
+LOCAL = ("POTKA_PRIVACY_DENYLIST", "POTKA_CATALOG_IDENTITIES")
 
 
 @pytest.fixture(autouse=True)
@@ -23,7 +26,7 @@ def isolated_git(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
     home = tmp_path_factory.mktemp("home")
     saved = dict(os.environ)
     for key in list(os.environ):
-        if key.startswith(("GIT_", "GITHUB_")) or key == "POTKA_PRIVACY_DENYLIST":
+        if key.startswith(("GIT_", "GITHUB_")) or key in LOCAL:
             del os.environ[key]
     os.environ.update(
         HOME=str(home),

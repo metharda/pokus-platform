@@ -150,17 +150,22 @@ def stage_release(root: Path, dest: Path) -> Path:
 
 
 MAIN = "main"
-MAIN_REF = "refs/remotes/origin/main"
 
 
 def push_range(
-    root: Path, branch: str, before: str | None, after: str = "HEAD", pushed: bool = True
+    root: Path,
+    branch: str,
+    before: str | None,
+    after: str = "HEAD",
+    pushed: bool = True,
+    base: str = MAIN,
 ) -> tuple[list[str], str]:
     """The commits a run checks: those not on main yet, or those a push to main brought.
 
     On a branch other than main, and on every branch in a run without a push
-    event (a manual run or the local gate): every commit in
-    ``origin/main..AFTER``. On a branch, a refused commit so fails every run
+    event (a manual run, a pull request's run or the local gate): every commit in
+    ``origin/main..AFTER``; a pull request's run reads ``origin/BASE..AFTER``,
+    against its own base branch. On a branch, a refused commit so fails every run
     until it is resolved, and the commits of a push that ran no CI are
     covered by the next run. On main without a push event the range holds
     the commits not on origin/main (none in a manual run). On a push to
@@ -174,19 +179,22 @@ def push_range(
         before: The branch's tip before the push, or None.
         after: The pushed commit.
         pushed: Whether the run is a push event's.
+        base: The branch whose commits are not checked again: main, or the
+            base branch of a pull request.
 
     Returns:
         The commits (newest first) and a description of the range.
 
     Raises:
-        GitError: origin/main is not fetched, or a git command failed.
+        GitError: origin/BASE is not fetched, or a git command failed.
     """
     if branch != MAIN or not pushed:
-        if not git_ok(root, ["rev-parse", "--verify", "--quiet", f"{MAIN_REF}^{{commit}}"]):
-            raise GitError("origin/main is not fetched: fetch it (the range is origin/main..)")
-        commits = git(root, ["rev-list", after, "--not", MAIN_REF]).split()
+        ref = f"refs/remotes/origin/{base}"
+        if not git_ok(root, ["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"]):
+            raise GitError(f"origin/{base} is not fetched: fetch it (the range is origin/{base}..)")
+        commits = git(root, ["rev-list", after, "--not", ref]).split()
         event = "" if pushed else ", no push event"
-        return commits, f"origin/main..{after} (branch {branch}{event})"
+        return commits, f"origin/{base}..{after} (branch {branch}{event})"
     if before and before != ZERO_SHA and git_ok(root, ["cat-file", "-e", f"{before}^{{commit}}"]):
         commits = git(root, ["rev-list", after, "--not", before]).split()
         return commits, f"{before[:12]}..{after} (branch {MAIN})"

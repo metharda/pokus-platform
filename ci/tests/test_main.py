@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
-from conftest import OTHER, Repo
+from conftest import MAINTAINER, OTHER, TEAMMATE, Repo, person
 
 from potka_ci import __main__ as cli
 from potka_ci import command_path, commits, gate, privacy, references
@@ -95,6 +96,73 @@ def test_a_malformed_input_is_refused(
     with pytest.raises(InputError) as raised:
         push_inputs(repo.path, environ)
     assert str(raised.value) == message
+
+
+HEAD_SHA = "4" * 40
+
+
+def pull_request(base: object = "main", head: object = HEAD_SHA) -> dict[str, object]:
+    """What a pull request's event holds of its two sides, each a branch and its commit."""
+    sides = {"base": {"ref": base, "sha": BEFORE}, "head": {"ref": "a-scenario", "sha": head}}
+    return {"number": 2, "pull_request": sides}
+
+
+NO_BASE = "the pull request event's base is not a valid branch name"
+NO_HEAD = "the pull request event's head is not a commit hash (40 hex digits)"
+NO_EVENT = "GITHUB_EVENT_PATH is not set: the pull request event cannot be read"
+
+
+@pytest.mark.parametrize("base", ["main", "release/1"])
+def test_a_pull_request_gives_its_base_branch_and_its_head(
+    repo: Repo, tmp_path: Path, base: str
+) -> None:
+    # As GitHub sets them: the ref is the test merge's, and GITHUB_SHA is that merge.
+    environ = actions(tmp_path, "2/merge", pull_request(base), name="pull_request", sha=AFTER)
+    assert push_inputs(repo.path, environ) == Push(
+        "2/merge", None, HEAD_SHA, pushed=False, base=base
+    )
+
+
+@pytest.mark.parametrize("check", ["privacy", "commits"])
+def test_a_pull_request_s_base_branch_reaches_the_check(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, check: str
+) -> None:
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(privacy if check == "privacy" else commits, "run", recorder(calls))
+    event = pull_request("release/1")
+    for key, value in actions(tmp_path, "2/merge", event, name="pull_request").items():
+        monkeypatch.setenv(key, value)
+    assert cli.main([check]) == 0
+    assert calls == [(cli.ROOT, "2/merge", None, HEAD_SHA, {"pushed": False, "base": "release/1"})]
+
+
+@pytest.mark.parametrize(
+    ("event", "message"),
+    [
+        ({}, NO_BASE),
+        ({"pull_request": None}, NO_BASE),
+        ({"pull_request": {"base": "main", "head": {"sha": HEAD_SHA}}}, NO_BASE),
+        (pull_request(base=None), NO_BASE),
+        (pull_request(base=["main"]), NO_BASE),
+        (pull_request(base=""), NO_BASE),
+        (pull_request(base="a..b"), NO_BASE),
+        ({"pull_request": {"base": {"ref": "main"}, "head": HEAD_SHA}}, NO_HEAD),
+        (pull_request(head="HEAD"), NO_HEAD),
+        (pull_request(head=None), NO_HEAD),
+        ([pull_request()], "the pull request event is not a JSON object"),
+    ],
+)
+def test_a_malformed_pull_request_event_is_refused(
+    repo: Repo, tmp_path: Path, event: object, message: str
+) -> None:
+    environ = actions(tmp_path, "2/merge", event, name="pull_request")
+    with pytest.raises(InputError) as raised:
+        push_inputs(repo.path, environ)
+    assert str(raised.value) == message
+    environ["GITHUB_EVENT_PATH"] = ""
+    with pytest.raises(InputError) as raised:
+        push_inputs(repo.path, environ)
+    assert str(raised.value) == NO_EVENT
 
 
 def test_a_manual_run_needs_a_commit_hash(repo: Repo, tmp_path: Path) -> None:
@@ -228,10 +296,12 @@ def test_a_checkout_and_a_root_commit_given_reach_the_check(
         monkeypatch.setenv(key, value)
     assert cli.main([check, "--root", str(repo.path)]) == 0
     push: tuple[object, ...] = (repo.path, "moving/on", BEFORE, AFTER)
-    assert calls == [(repo.path, {}) if check == "references" else (*push, {"pushed": True})]
+    # Another checkout's commit check is given its team's identities: none are set here.
+    given = {"commits": {"identities": "", "pushed": True}}.get(check, {"pushed": True})
+    assert calls == [(repo.path, {}) if check == "references" else (*push, given)]
     if check == "commits":
         assert cli.main([check, "--root", str(repo.path), "--root-commit", "3" * 40]) == 0
-        assert calls[1:] == [(*push, {"root_commit": "3" * 40, "pushed": True})]
+        assert calls[1:] == [(*push, {"root_commit": "3" * 40, **given})]
 
 
 @pytest.mark.parametrize("check", sorted(CHECKS))
@@ -293,6 +363,185 @@ def test_another_repository_s_commits_need_its_root_commit(
         f"the history has the root commit(s) {elsewhere.root[:12]}, not the repository's root"
         f" commit {other[:12]}"
         for other in (commits.ROOT_COMMIT, elsewhere.head())
+    ]
+
+
+TEAM = f"{TEAMMATE[0]} <{TEAMMATE[1]}>\n"
+
+
+def test_a_team_s_identities_reach_the_check_of_another_checkout_only(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(commits, "run", recorder(calls))
+    monkeypatch.setattr(gate, "tool", lambda *args: Outcome("passed", ["ok"]))
+    monkeypatch.setattr(privacy, "run", lambda *args, **kwargs: Outcome("passed", ["ok"]))
+    environ = actions(tmp_path, "moving/on", {"before": BEFORE, "after": AFTER})
+    for key, value in {**environ, commits.IDENTITIES_ENV: TEAM}.items():
+        monkeypatch.setenv(key, value)
+    root = "3" * 40
+    # This repository: by its own root commit, by another, and in the gate.
+    monkeypatch.setattr(cli, "ROOT", repo.path)
+    assert cli.main(["commits"]) == 0
+    assert cli.main(["commits", "--root-commit", root]) == 0
+    gate.run(repo.path, None, printer=lambda line: None)
+    gate.run(repo.path, None, printer=lambda line: None, environ=dict(os.environ))
+    push: tuple[object, ...] = (repo.path, "moving/on", BEFORE, AFTER)
+    assert calls == [
+        (*push, {"pushed": True}),
+        (*push, {"root_commit": root, "pushed": True}),
+        (*push, {"pushed": True}),
+        (*push, {"pushed": True}),
+    ]
+    # Another checkout.
+    calls.clear()
+    monkeypatch.setattr(cli, "ROOT", tmp_path / "this-repository-is-not-read")
+    assert cli.main(["commits", "--root", str(repo.path), "--root-commit", root]) == 0
+    assert calls == [(*push, {"root_commit": root, "identities": TEAM, "pushed": True})]
+
+
+def test_another_checkout_s_team_passes_and_no_output_names_an_identity(
+    elsewhere: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = str(elsewhere.path)
+    check = ["commits", "--root", root, "--root-commit", elsewhere.root]
+    scope = "origin/main..HEAD (branch moving/on, no push event)"
+    teammate_s = elsewhere.commit("Add a scenario", author=TEAMMATE)
+    refused = [
+        f"commit {teammate_s[:12]}: the author is not the expected identity",
+        f"commit {teammate_s[:12]}: the committer is not the expected identity",
+    ]
+    assert cli.main(check) == 1
+    monkeypatch.setenv(commits.IDENTITIES_ENV, TEAM)
+    assert cli.main(check) == 0
+    # This repository's own check does not read the variable, even with the same history.
+    monkeypatch.setattr(cli, "ROOT", elsewhere.path)
+    assert cli.main(["commits", "--root-commit", elsewhere.root]) == 1
+    monkeypatch.setattr(cli, "ROOT", elsewhere.path.parent / "this-repository-is-not-read")
+    other_s = elsewhere.commit("Another change", author=OTHER)
+    assert cli.main(check) == 1
+    monkeypatch.setenv(commits.IDENTITIES_ENV, f"{TEAM}{OTHER[0]} {OTHER[1]}\n")
+    assert cli.main(check) == 1
+    out, err = capsys.readouterr()
+    assert out.splitlines() == [
+        *refused,
+        f"commits: 2 commit(s) checked ({scope})",
+        *refused,
+        f"commit {other_s[:12]}: the author is not the expected identity",
+        f"commit {other_s[:12]}: the committer is not the expected identity",
+        "POTKA_CATALOG_IDENTITIES: line 2 is not of the form Name <address>",
+    ]
+    assert not [word for who in (MAINTAINER, OTHER, TEAMMATE) for word in who if word in out + err]
+
+
+@pytest.fixture
+def pulled(repo: Repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Repo:
+    """Another repository with main fetched and a team; this repository cannot be read."""
+    monkeypatch.setattr(cli, "ROOT", tmp_path / "this-repository-is-not-read")
+    monkeypatch.setenv(privacy.DENYLIST_ENV, "x-y")
+    monkeypatch.setenv(commits.IDENTITIES_ENV, TEAM)
+    repo.set_origin_main(repo.root)
+    repo.git("checkout", "-q", "--detach")
+    return repo
+
+
+def test_a_pull_request_s_run_checks_its_commits_and_not_github_s_test_merge(
+    pulled: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    # The checkout GitHub's own action makes for a pull request of two commits: main and
+    # the pull request's branch fetched, HEAD detached at refs/remotes/pull/2/merge. That
+    # is GitHub's test merge of the head into main: it never enters the history, and its
+    # author is GitHub's choice (here one that no rule accepts).
+    pulled.write("scenarios/a.yaml", "id: a\n")
+    pulled.git("add", "scenarios/a.yaml")
+    pulled.commit("Add a scenario", author=TEAMMATE)
+    head = pulled.commit("Add its ground truth", author=TEAMMATE)
+    merge = pulled.raw_commit(
+        f"author {person(OTHER)}\ncommitter {person(commits.GITHUB)}",
+        f"Merge {head} into {pulled.root}\n".encode(),
+        parents=[pulled.root, head],
+    )
+    pulled.git("update-ref", "refs/remotes/origin/a-scenario", head)
+    pulled.git("update-ref", "refs/remotes/pull/2/merge", merge)
+    pulled.git("checkout", "-q", "--detach", "refs/remotes/pull/2/merge")
+    event = pull_request("main", head)
+    for key, value in actions(tmp_path, "2/merge", event, name="pull_request", sha=merge).items():
+        monkeypatch.setenv(key, value)
+    check = ["commits", "--root", str(pulled.path), "--root-commit", pulled.root]
+    assert cli.main(check) == 0
+    assert cli.main(["privacy", "--root", str(pulled.path)]) == 0
+    # Read up to GITHUB_SHA, as a run of another event is, the test merge is a third commit.
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    assert cli.main(check) == 1
+    # The files a check reads are the checkout's, which is the test merge's tree.
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    pulled.write("scenarios/b.yaml", f"resolver: {PUBLIC_IPV4}\n")
+    assert cli.main(["privacy", "--root", str(pulled.path)]) == 1
+    scope = f"origin/main..{head} (branch 2/merge, no push event)"
+    assert capsys.readouterr().out.splitlines() == [
+        f"commits: 2 commit(s) checked ({scope})",
+        f"privacy: 1 file(s) and 2 commit(s) of {scope} scanned",
+        f"commit {merge[:12]}: the author is not the expected identity",
+        f"commit {merge[:12]}: the committer is not the expected identity",
+        "::error title=commits::commits failed: see the job's log",
+        "scenarios/b.yaml:1:11: public IPv4 address (use 192.0.2.0/24 and the like)",
+        "::error title=privacy::privacy failed: see the job's log",
+    ]
+
+
+def test_a_pull_request_s_event_that_cannot_be_used_fails_the_checks(
+    pulled: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    environ = actions(tmp_path, "2/merge", pull_request("main", HEAD_SHA), name="pull_request")
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+    checks = (
+        ["commits", "--root", str(pulled.path), "--root-commit", pulled.root],
+        ["privacy", "--root", str(pulled.path)],
+    )
+    # A head that the checkout does not have; an event file that is not there; one cut short.
+    assert [cli.main(check) for check in checks] == [1, 1]
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "no-such-event.json"))
+    assert [cli.main(check) for check in checks] == [1, 1]
+    (tmp_path / "event.json").write_text('{"pull_request": ', encoding="utf-8")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "event.json"))
+    assert [cli.main(check) for check in checks] == [1, 1]
+    said = [line for line in capsys.readouterr().out.splitlines() if not line.startswith("::")]
+    assert len(said) == 6
+    assert all(line.startswith("git rev-list ") and HEAD_SHA in line for line in said[:2])
+    assert all(line.startswith("the pull request event cannot be read: ") for line in said[2:])
+
+
+def test_a_pull_request_to_another_branch_is_read_against_that_branch(
+    pulled: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    # The base branch holds a commit that main does not have and that no rule accepts:
+    # read against main it would be one of the pull request's commits.
+    released = pulled.commit("On the release branch", author=OTHER)
+    head = pulled.commit("A fix for the release", author=TEAMMATE)
+    event = pull_request("release/1", head)
+    for key, value in actions(tmp_path, "3/merge", event, name="pull_request").items():
+        monkeypatch.setenv(key, value)
+    check = ["commits", "--root", str(pulled.path), "--root-commit", pulled.root]
+    assert cli.main(check) == 1
+    pulled.git("update-ref", "refs/remotes/origin/release/1", released)
+    assert cli.main(check) == 0
+    assert cli.main(["privacy", "--root", str(pulled.path)]) == 0
+    scope = f"origin/release/1..{head} (branch 3/merge, no push event)"
+    assert capsys.readouterr().out.splitlines() == [
+        "origin/release/1 is not fetched: fetch it (the range is origin/release/1..)",
+        "::error title=commits::commits failed: see the job's log",
+        f"commits: 1 commit(s) checked ({scope})",
+        f"privacy: 0 file(s) and 1 commit(s) of {scope} scanned",
     ]
 
 
@@ -390,6 +639,8 @@ import json, os, sys
 with open(sys.argv[1], "w") as out:
     json.dump({"argv": sys.argv[2:], "ref": os.environ.get("GITHUB_REF_NAME")}, out)
 """
+# The same, with a team's identities as the tool finds them in its environment.
+TEAM_RECORDER = RECORDER.replace("GITHUB_REF_NAME", "POTKA_CATALOG_IDENTITIES")
 
 
 @pytest.mark.parametrize("target", ["privacy", "commits"])
@@ -425,12 +676,16 @@ CATALOG_TARGETS = [
 
 
 def make(
-    tmp_path: Path, target: str, *variables: str, environ: dict[str, str] | None = None
+    tmp_path: Path,
+    target: str,
+    *variables: str,
+    environ: dict[str, str] | None = None,
+    recorder: str = RECORDER,
 ) -> tuple[int, str, object]:
     """Run a make target with the tools replaced by a recorder: status, output, the record."""
     tmp_path.mkdir(exist_ok=True)
     script = tmp_path / "record.py"
-    script.write_text(RECORDER, encoding="utf-8")
+    script.write_text(recorder, encoding="utf-8")
     record = tmp_path / "record.json"
     tool = f"{sys.executable} {script} {record}"
     done = subprocess.run(
@@ -474,6 +729,24 @@ def test_the_catalog_s_commit_check_needs_its_root_commit(tmp_path: Path) -> Non
         "catalog-commits: ROOT_COMMIT=<the root commit of the catalog's repository>"
     )
     assert recorded is None
+
+
+def test_the_catalog_s_commit_check_finds_the_team_in_its_environment(tmp_path: Path) -> None:
+    # Two lines and a "$": make hands the value on as it is, in no recipe and no shell.
+    team = TEAM + "Researcher $(Four) <researcher4@example.org>\n"
+    status, output, recorded = make(
+        tmp_path,
+        "catalog-commits",
+        f"CATALOG={tmp_path}",
+        f"ROOT_COMMIT={'3' * 40}",
+        environ={"POTKA_CATALOG_IDENTITIES": team},
+        recorder=TEAM_RECORDER,
+    )
+    assert (status, output) == (0, "")
+    assert recorded == {
+        "argv": ["commits", "--root", str(tmp_path), "--root-commit", "3" * 40],
+        "ref": team,
+    }
 
 
 OWN_TARGETS = ["privacy", "references", "commits"]

@@ -6,7 +6,9 @@ repository's files, and the tree, the history and the range are the other
 checkout's. A relative path is taken from the working directory; a path
 that is this repository is refused, so that a wrong path cannot check this
 repository in another's place. The commit check takes that repository's
-root commit with ``--root-commit``.
+root commit with ``--root-commit``, and the identities its team registers
+from the environment (``POTKA_CATALOG_IDENTITIES``): for another checkout
+only, never for this repository.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import sys
 from collections.abc import Sequence
 from functools import partial
 from pathlib import Path
+from typing import TypedDict
 
 from potka_ci import (
     build,
@@ -40,6 +43,13 @@ ROOT = Path(__file__).resolve().parents[2]
 ELSEWHERE = ("privacy", "references", "commits")
 
 
+class _Given(TypedDict, total=False):
+    """What the command line gives the commit check beside the run's range."""
+
+    root_commit: str
+    identities: str
+
+
 def _commit(text: str) -> str:
     if not SHA_RE.fullmatch(text):
         raise argparse.ArgumentTypeError("not a commit hash (40 hex digits)")
@@ -57,7 +67,7 @@ def _parser() -> argparse.ArgumentParser:
     checks = parser.add_subparsers(dest="check", required=True, metavar="CHECK")
     p = checks.add_parser("privacy", help="no personal or installation-specific data")
     r = checks.add_parser("references", help="no reference outside the product's own terms")
-    c = checks.add_parser("commits", help="every commit of the range is the maintainer's")
+    c = checks.add_parser("commits", help="every commit of the range has an expected identity")
     for elsewhere in (p, r, c):
         elsewhere.add_argument(
             "--root",
@@ -144,9 +154,13 @@ def _elsewhere(args: argparse.Namespace) -> Outcome:
         return run_on_push(root, os.environ, privacy.run)
     if args.check == "references":
         return references.run(root)
-    if args.root_commit is None:
-        return run_on_push(root, os.environ, commits.run)
-    return run_on_push(root, os.environ, partial(commits.run, root_commit=args.root_commit))
+    given: _Given = {}
+    if args.root_commit is not None:
+        given["root_commit"] = args.root_commit
+    if args.root is not None:
+        # A team's identities count for another checkout, never for this repository.
+        given["identities"] = os.environ.get(commits.IDENTITIES_ENV, "")
+    return run_on_push(root, os.environ, partial(commits.run, **given))
 
 
 def main(argv: Sequence[str] | None = None) -> int:

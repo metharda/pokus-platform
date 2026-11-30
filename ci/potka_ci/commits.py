@@ -1,4 +1,4 @@
-"""The commit check: every commit a push introduces is the maintainer's.
+"""The commit check: every commit a push introduces has an expected identity.
 
 The expected identity is the author of the repository's root commit
 (``ROOT_COMMIT``), read from git when the check runs, so no identity is
@@ -7,15 +7,23 @@ Another repository is checked with its own root commit, given on the
 command line. The commits checked are those of
 :func:`potka_ci.repo.push_range`: on a branch other than main, and in a
 run without a push event, every commit not on main yet
-(``origin/main..AFTER``); on a push to main, the push's ``BEFORE..AFTER``
+(``origin/main..AFTER``; a pull request's run reads against its own base
+branch, ``origin/BASE..AFTER``); on a push to main, the push's ``BEFORE..AFTER``
 (the whole history without a known ``BEFORE``). A shallow checkout is
 refused: its cut-off history could hide commits.
 
-A merge made on github.com is accepted: two or more parents, the expected
+Another repository may have a team: beside its root commit's author, the
+identities registered in the environment variable
+``POTKA_CATALOG_IDENTITIES``, one ``Name <address>`` a line, are expected
+too. The command line reads the variable for the check of another checkout
+only; this repository's own check never does. A line of another form fails
+the check and is named by its number, never by its text.
+
+A merge made on github.com is accepted: two or more parents, an expected
 identity as its author, GitHub as its committer; it may carry GitHub's
-signature. Every other commit has the expected identity as its author and
-its committer and no signature. No commit declares an encoding, holds a
-NUL byte or has a message line that matches one of the patterns of
+signature. Every other commit has one expected identity as both its author
+and its committer, and no signature. No commit declares an encoding, holds
+a NUL byte or has a message line that matches one of the patterns of
 ``ci/attribution-patterns`` (``grep -i -E`` in the C locale); a pattern grep
 cannot use fails the check. Findings name the commit and the rule, not the
 identities.
@@ -26,11 +34,12 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
 from potka_ci.outcome import Outcome, from_findings
-from potka_ci.repo import GitError, git, git_bytes, push_range
+from potka_ci.repo import MAIN, GitError, git, git_bytes, push_range
 
 PATTERNS_FILE = Path(__file__).resolve().parents[1] / "attribution-patterns"
 # The repository's root commit: its author is the expected identity.
@@ -38,10 +47,18 @@ ROOT_COMMIT = "d965926f816f145216a7c6a8e28968675196ed2f"
 GITHUB = ("GitHub", "noreply@github.com")
 MERGE_PARENTS = 2
 PERSON_RE = re.compile(r"^(?P<name>.*) <(?P<email>[^<>]*)> -?\d+ [+-]\d{4}$")
+# The variable that registers a team's identities for another repository's check.
+IDENTITIES_ENV = "POTKA_CATALOG_IDENTITIES"
+# One registered identity: a name, one space, the address in angle brackets.
+IDENTITY_RE = re.compile(r"(?P<name>[^<>]*[^<>\s]) <(?P<email>[^<>\s]+)>")
 
 
 class PatternError(Exception):
     """The patterns file holds a pattern the check cannot use."""
+
+
+class IdentityError(Exception):
+    """A line of the registered identities cannot be used."""
 
 
 @dataclass(frozen=True)
@@ -180,12 +197,46 @@ def read_commit(root: Path, sha: str) -> Commit:
     )
 
 
-def check_commit(commit: Commit, expected: tuple[str, str], patterns: list[str]) -> list[str]:
+def registered_identities(text: str) -> frozenset[tuple[str, str]]:
+    """The identities a text registers, one ``Name <address>`` a line.
+
+    A line's surrounding white space is dropped (a carriage return too), and
+    an empty line registers nothing. There are no comments: a line that starts
+    with ``#`` is read as any other. GitHub's own identity is refused: it is
+    the committer of a merge made on github.com, never a member of a team.
+
+    Args:
+        text: The lines.
+
+    Returns:
+        Each identity as ``(name, email)``.
+
+    Raises:
+        IdentityError: A line is not ``Name <address>`` or is GitHub's
+            identity; the message names the line's number, never its text.
+    """
+    found = set()
+    for number, line in enumerate(text.split("\n"), start=1):
+        if not line.strip():
+            continue
+        m = IDENTITY_RE.fullmatch(line.strip())
+        where = f"{IDENTITIES_ENV}: line {number}"
+        if m is None:
+            raise IdentityError(f"{where} is not of the form Name <address>")
+        if (m.group("name"), m.group("email")) == GITHUB:
+            raise IdentityError(f"{where} is GitHub's own identity")
+        found.add((m.group("name"), m.group("email")))
+    return frozenset(found)
+
+
+def check_commit(
+    commit: Commit, expected: Collection[tuple[str, str]], patterns: list[str]
+) -> list[str]:
     """Every reason to refuse one commit.
 
     Args:
         commit: The commit.
-        expected: The expected identity, ``(name, email)``.
+        expected: The expected identities, each ``(name, email)``.
         patterns: The attribution patterns.
 
     Returns:
@@ -193,12 +244,14 @@ def check_commit(commit: Commit, expected: tuple[str, str], patterns: list[str])
     """
     short = commit.sha[:12]
     found = []
-    github_merge = (
-        commit.parents >= MERGE_PARENTS and commit.author == expected and commit.committer == GITHUB
-    )
-    if commit.author != expected:
+    known = commit.author in expected
+    github_merge = commit.parents >= MERGE_PARENTS and known and commit.committer == GITHUB
+    if not known:
         found.append(f"commit {short}: the author is not the expected identity")
-    if commit.committer != expected and not github_merge:
+    # The committer is the author's own identity; under an author that is not
+    # expected, any expected identity, so that such a commit has one finding.
+    same = commit.committer == commit.author if known else commit.committer in expected
+    if not same and not github_merge:
         found.append(f"commit {short}: the committer is not the expected identity")
     if commit.signed and not github_merge:
         found.append(f"commit {short}: a signed commit (commits are unsigned)")
@@ -246,6 +299,8 @@ def run(
     after: str = "HEAD",
     root_commit: str = ROOT_COMMIT,
     pushed: bool = True,
+    identities: str = "",
+    base: str = MAIN,
 ) -> Outcome:
     """Check the commits of the run's range.
 
@@ -256,6 +311,9 @@ def run(
         after: The pushed commit.
         root_commit: The repository's root commit.
         pushed: Whether the run is a push event's.
+        identities: The identities registered beside the root commit's
+            author, one ``Name <address>`` a line.
+        base: The branch whose commits are not checked again.
 
     Returns:
         The outcome.
@@ -264,11 +322,11 @@ def run(
         return Outcome("failed", ["a shallow checkout: fetch the whole history"])
     try:
         patterns = load_patterns()
-        expected = expected_identity(root, after, root_commit)
-        commits, scope = push_range(root, branch, before, after, pushed)
+        expected = {expected_identity(root, after, root_commit), *registered_identities(identities)}
+        commits, scope = push_range(root, branch, before, after, pushed, base)
         findings = [
             f for sha in commits for f in check_commit(read_commit(root, sha), expected, patterns)
         ]
-    except (PatternError, GitError) as exc:
+    except (PatternError, IdentityError, GitError) as exc:
         return Outcome("failed", [str(exc)])
     return from_findings(findings, [], f"commits: {len(commits)} commit(s) checked ({scope})")

@@ -5,9 +5,12 @@
 # Incus API extract is made from (make incus-sources fetches them).
 # CATALOG names a checkout of a catalog, which the catalog-* targets lint and
 # check by this repository's rules; a relative path is taken from this
-# directory. ROOT_COMMIT is that repository's root commit: its author is the
-# author and, a merge made on github.com aside, the committer that every
-# commit of the catalog must have. privacy, references and commits check
+# directory. ROOT_COMMIT is that repository's root commit: its author is an
+# identity the catalog's commits may have, and the environment variable
+# POTKA_CATALOG_IDENTITIES registers a team's beside it, one "Name <address>"
+# a line. Every commit of the catalog has one of them as both its author and
+# its committer; a merge made on github.com has one of them as its author
+# and GitHub as its committer. privacy, references and commits check
 # this repository only: given either variable they refuse to run, so that a
 # catalog- target written without its prefix cannot pass in a catalog's place.
 #
@@ -170,7 +173,7 @@ catalog-references: ## The references check of a catalog checkout (CATALOG=<path
 	$(CHECK) references --root "$(CATALOG)"
 
 .PHONY: catalog-commits
-catalog-commits: ## The commit check of a catalog checkout (CATALOG=<path> ROOT_COMMIT=<its root commit>)
+catalog-commits: ## The commit check of a catalog checkout (CATALOG=<path> ROOT_COMMIT=<its root commit>; POTKA_CATALOG_IDENTITIES in the environment)
 	$(NEED_CATALOG)
 	@test -n "$(ROOT_COMMIT)" || { echo "$@: ROOT_COMMIT=<the root commit of the catalog's repository>"; exit 2; }
 	$(CHECK) commits --root "$(CATALOG)" --root-commit "$(ROOT_COMMIT)"

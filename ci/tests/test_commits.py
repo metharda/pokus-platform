@@ -3,7 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from conftest import MAINTAINER, OTHER, Repo, person
+from conftest import MAINTAINER, OTHER, TEAMMATE, Repo, person
 
 from potka_ci import commits
 from potka_ci.outcome import Outcome
@@ -395,4 +395,200 @@ def test_parents_are_counted_where_git_reads_them(repo: Repo) -> None:
     assert check(repo) == [
         f"commit {sha[:12]}: the committer is not the expected identity",
         f"commit {sha[:12]}: a signed commit (commits are unsigned)",
+    ]
+
+
+# A team: identities registered beside the root commit's author.
+SECOND = ("R" + chr(0xE9) + "searcher Four", "researcher4@example.org")
+TEAM = f"{TEAMMATE[0]} <{TEAMMATE[1]}>\n{SECOND[0]} <{SECOND[1]}>\n"
+REFUSED = "the {} is not the expected identity"
+MERGED_ON_GITHUB = "committer " + person(GITHUB) + "\n" + SIGNATURE
+SIGNED_OFF = "Signed-" + "off-by: " + TEAMMATE[0] + " <" + TEAMMATE[1] + ">"
+
+
+def team(repo: Repo, before: str | None = None, after: str = "HEAD", names: str = TEAM) -> Outcome:
+    return commits.run(repo.path, "main", before, after, root_commit=repo.root, identities=names)
+
+
+def test_a_teammate_s_commits_pass_when_registered(repo: Repo) -> None:
+    first = repo.commit("Add a scenario", author=TEAMMATE)
+    second = repo.commit("Add another", author=SECOND)
+    repo.commit("Move the pin")
+    outcome = team(repo)
+    assert outcome.status == "passed"
+    assert outcome.lines == [
+        "commits: 4 commit(s) checked (the whole history of HEAD (branch main))"
+    ]
+    # Registered or not is all that differs: one identity fewer, one commit refused.
+    assert team(repo, names=f"{TEAMMATE[0]} <{TEAMMATE[1]}>").lines == [
+        f"commit {second[:12]}: {REFUSED.format(who)}" for who in ("author", "committer")
+    ]
+    assert check(repo) == [
+        f"commit {sha[:12]}: {REFUSED.format(who)}"
+        for sha in (second, first)
+        for who in ("author", "committer")
+    ]
+
+
+@pytest.mark.parametrize("merger", [MAINTAINER, TEAMMATE, SECOND])
+def test_a_merge_made_on_github_brings_a_teammate_s_commits(
+    repo: Repo, merger: tuple[str, str]
+) -> None:
+    _, tip = branch_with(repo, ("Add a scenario", TEAMMATE), ("Add its ground truth", TEAMMATE))
+    repo.git("checkout", "-q", "main")
+    merge = repo.raw_commit(
+        f"author {person(merger)}\n{MERGED_ON_GITHUB}",
+        b"Merge pull request #2 from example-org/scenario\n",
+        parents=[repo.root, tip],
+    )
+    outcome = team(repo, repo.root, merge)
+    assert outcome.status == "passed"
+    assert outcome.lines == [
+        f"commits: 3 commit(s) checked ({repo.root[:12]}..{merge} (branch main))"
+    ]
+
+
+@pytest.mark.parametrize(
+    ("author", "committer", "refused"),
+    [
+        (OTHER, OTHER, ["author", "committer"]),
+        (OTHER, TEAMMATE, ["author"]),
+        (TEAMMATE, MAINTAINER, ["committer"]),
+        (TEAMMATE, SECOND, ["committer"]),
+        (MAINTAINER, TEAMMATE, ["committer"]),
+        (TEAMMATE, GITHUB, ["committer"]),
+        (TEAMMATE, OTHER, ["committer"]),
+        # A name of one registered identity with the address of another is neither.
+        ((TEAMMATE[0], SECOND[1]), (TEAMMATE[0], SECOND[1]), ["author", "committer"]),
+        ((TEAMMATE[0], MAINTAINER[1]), TEAMMATE, ["author"]),
+        ((TEAMMATE[0].lower(), TEAMMATE[1]), TEAMMATE, ["author"]),
+        ((TEAMMATE[0], TEAMMATE[1].upper()), TEAMMATE, ["author"]),
+    ],
+)
+def test_with_a_team_an_unknown_author_or_another_committer_fails(
+    repo: Repo, author: tuple[str, str], committer: tuple[str, str], refused: list[str]
+) -> None:
+    sha = repo.commit("A change", author=author, committer=committer)
+    assert team(repo).lines == [f"commit {sha[:12]}: {REFUSED.format(who)}" for who in refused]
+
+
+def test_a_merge_made_on_github_by_an_unknown_author_fails_with_a_team(repo: Repo) -> None:
+    (tip,) = branch_with(repo, ("Add a scenario", TEAMMATE))
+    repo.git("checkout", "-q", "main")
+    merge = repo.raw_commit(
+        f"author {person(OTHER)}\n{MERGED_ON_GITHUB}", b"Merge\n", parents=[repo.root, tip]
+    )
+    assert team(repo, repo.root, merge).lines == [
+        f"commit {merge[:12]}: {REFUSED.format('author')}",
+        f"commit {merge[:12]}: {REFUSED.format('committer')}",
+        f"commit {merge[:12]}: a signed commit (commits are unsigned)",
+    ]
+
+
+@pytest.mark.parametrize("line", [TRAILER, SIGNED_OFF])
+def test_an_attribution_line_fails_for_a_teammate_too(repo: Repo, line: str) -> None:
+    sha = repo.commit(f"Add a scenario\n\nIts body.\n{line}", author=TEAMMATE)
+    merge = repo.raw_commit(
+        f"author {person(TEAMMATE)}\n{MERGED_ON_GITHUB}",
+        f"Merge pull request #2\n\n{line}\n".encode(),
+        parents=[repo.root, sha],
+    )
+    found = team(repo).lines
+    for finding, commit in zip(found, (merge, sha), strict=True):
+        assert finding.startswith(f"commit {commit[:12]}: a message line matches the pattern ")
+
+
+def test_a_teammate_s_signed_commit_fails(repo: Repo) -> None:
+    signed = repo.raw_commit(
+        f"author {person(TEAMMATE)}\ncommitter {person(TEAMMATE)}\n{SIGNATURE}", b"Signed\n"
+    )
+    # As github.com's editor writes one: GitHub commits and signs it.
+    edited = repo.raw_commit(f"author {person(TEAMMATE)}\n{MERGED_ON_GITHUB}", b"Update a file\n")
+    assert team(repo).lines == [
+        f"commit {edited[:12]}: {REFUSED.format('committer')}",
+        f"commit {edited[:12]}: a signed commit (commits are unsigned)",
+        f"commit {signed[:12]}: a signed commit (commits are unsigned)",
+    ]
+
+
+def test_the_registered_identities_are_one_name_and_address_a_line() -> None:
+    one, two = (f"{who[0]} <{who[1]}>" for who in (TEAMMATE, SECOND))
+    assert commits.registered_identities(TEAM) == {TEAMMATE, SECOND}
+    # Empty lines, white space around a line, CRLF endings, a line twice.
+    assert commits.registered_identities(f"\n  {one}\t\r\n\r\n{two}\r\n \n{one}") == {
+        TEAMMATE,
+        SECOND,
+    }
+    assert commits.registered_identities("") == frozenset()
+    assert commits.registered_identities(" \n\r\n") == frozenset()
+
+
+MALFORMED = [
+    TEAMMATE[1],
+    f"{TEAMMATE[0]} {TEAMMATE[1]}",
+    f"<{TEAMMATE[1]}>",
+    f" <{TEAMMATE[1]}>",
+    f"{TEAMMATE[0]}<{TEAMMATE[1]}>",
+    f"{TEAMMATE[0]}  <{TEAMMATE[1]}>",
+    f"{TEAMMATE[0]} <{TEAMMATE[1]}> x",
+    f"{TEAMMATE[0]} <{TEAMMATE[1]}> <{SECOND[1]}>",
+    f"{TEAMMATE[0]} <<{TEAMMATE[1]}>>",
+    f"{TEAMMATE[0]} <>",
+    f"{TEAMMATE[0]} <researcher 3@example.com>",
+    f"{TEAMMATE[0]} <{TEAMMATE[1]}>, {SECOND[0]} <{SECOND[1]}>",
+    f"# {TEAMMATE[0]} <{TEAMMATE[1]}> <",
+    person(TEAMMATE),
+]
+
+
+@pytest.mark.parametrize("line", MALFORMED)
+def test_a_line_of_another_form_fails_the_check_by_its_number(repo: Repo, line: str) -> None:
+    with pytest.raises(commits.IdentityError) as raised:
+        commits.registered_identities(line)
+    assert str(raised.value) == "POTKA_CATALOG_IDENTITIES: line 1 is not of the form Name <address>"
+    # The whole check fails, whatever the commits are, and names the line alone.
+    repo.commit("Add a scenario", author=OTHER)
+    outcome = team(repo, names=f"{SECOND[0]} <{SECOND[1]}>\r\n\r\n{line}\r\n{TEAM}")
+    assert outcome.status == "failed"
+    assert outcome.lines == ["POTKA_CATALOG_IDENTITIES: line 3 is not of the form Name <address>"]
+
+
+def test_github_s_own_identity_is_not_registered(repo: Repo) -> None:
+    # Registered, it would make a commit that GitHub wrote and committed an expected one.
+    sha = repo.commit("Made on github.com", author=GITHUB)
+    outcome = team(repo, names=f"{TEAM}{GITHUB[0]} <{GITHUB[1]}>\n")
+    assert outcome.status == "failed"
+    assert outcome.lines == ["POTKA_CATALOG_IDENTITIES: line 3 is GitHub's own identity"]
+    assert team(repo).lines == [
+        f"commit {sha[:12]}: {REFUSED.format(who)}" for who in ("author", "committer")
+    ]
+
+
+def test_with_a_team_a_merge_or_a_header_git_would_not_write_fails(repo: Repo) -> None:
+    (tip,) = branch_with(repo, ("Add a scenario", TEAMMATE))
+    repo.git("checkout", "-q", "main")
+    # Two parents do not make a merge of github.com's: only GitHub commits one.
+    merge = repo.raw_commit(
+        f"author {person(TEAMMATE)}\ncommitter {person(SECOND)}", b"Merge\n", [repo.root, tip]
+    )
+    unread = repo.raw_commit(f"author not an ident\ncommitter {person(TEAMMATE)}", b"Bad ident\n")
+    alone = repo.raw_commit(f"author {person(TEAMMATE)}", b"No committer\n")
+    assert team(repo, repo.root).lines == [
+        f"commit {alone[:12]}: {REFUSED.format('committer')}",
+        f"commit {unread[:12]}: {REFUSED.format('author')}",
+        f"commit {merge[:12]}: {REFUSED.format('committer')}",
+    ]
+
+
+def test_the_registered_identities_have_no_comments(repo: Repo) -> None:
+    # A line is an identity or fails the check: a "#" does not make it a comment.
+    with pytest.raises(commits.IdentityError) as raised:
+        commits.registered_identities(f"{TEAM}# the team of the catalog\n")
+    assert str(raised.value) == "POTKA_CATALOG_IDENTITIES: line 3 is not of the form Name <address>"
+    one = f"{TEAMMATE[0]} <{TEAMMATE[1]}>"
+    assert commits.registered_identities(f"# {one}") == {(f"# {TEAMMATE[0]}", TEAMMATE[1])}
+    # So a line "commented out" registers another name, and its owner's commits fail.
+    sha = repo.commit("Add a scenario", author=TEAMMATE)
+    assert team(repo, names=f"# {one}\n").lines == [
+        f"commit {sha[:12]}: {REFUSED.format(who)}" for who in ("author", "committer")
     ]
