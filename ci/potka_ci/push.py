@@ -2,7 +2,7 @@
 
 In GitHub Actions (``GITHUB_ACTIONS=true``) the branch is ``GITHUB_REF_NAME``.
 On a push event, before and after are the event's own, read from the event
-file (``GITHUB_EVENT_PATH``). On any other event (a manual run) there is no
+file (``GITHUB_EVENT_PATH``). On a manual run (``workflow_dispatch``) there is no
 before, and after is ``GITHUB_SHA``. Elsewhere (the local gate) the branch
 is the checked-out one (``HEAD`` when detached), with no before and
 ``HEAD`` as after. Only a push event's run is marked as pushed: the others
@@ -16,6 +16,12 @@ file, and the run checks ``origin/BASE..AFTER``: the commits the pull request
 would bring that its base branch does not have. The test merge is not one of
 them. Its tree is what such a run has checked out, so the files a check reads
 are the merged ones.
+
+A run of any other event is refused, by the event's name, and so is a run
+whose event has no name (``GITHUB_EVENT_NAME`` unset or empty). What
+``GITHUB_SHA`` is differs from one event to the next (for
+``pull_request_target`` it is the base branch's tip), so a range read from it
+could be empty where commits should have been checked.
 
 These values never pass through make or a shell. They are checked here
 (the branch with ``git check-ref-format``, before and after as 40 hex
@@ -36,6 +42,8 @@ from potka_ci.outcome import Outcome
 from potka_ci.repo import MAIN, GitError, git, git_ok
 
 SHA_RE = re.compile(r"[0-9a-f]{40}")
+# The events a run is read from: a push, a pull request and a manual run.
+EVENTS = ("push", "pull_request", "workflow_dispatch")
 
 
 class InputError(Exception):
@@ -112,19 +120,26 @@ def push_inputs(root: Path, environ: Mapping[str, str]) -> Push:
         The checked inputs.
 
     Raises:
-        InputError: An input is missing or malformed.
+        InputError: An input is missing or malformed, or the run's event is
+            not one of ``EVENTS``.
         GitError: git could not name the checked-out branch.
     """
     if environ.get("GITHUB_ACTIONS") != "true":
         branch = git(root, ["rev-parse", "--abbrev-ref", "HEAD"]).strip()
         return Push(_branch(root, branch, "the checked-out branch"), None, "HEAD", pushed=False)
+    name = environ.get("GITHUB_EVENT_NAME", "")
+    if name not in EVENTS:
+        raise InputError(
+            f"GITHUB_EVENT_NAME is {name!r}: the checks read a run of {', '.join(EVENTS)},"
+            " and of no other event"
+        )
     branch = _branch(root, environ.get("GITHUB_REF_NAME", ""), "GITHUB_REF_NAME")
-    if environ.get("GITHUB_EVENT_NAME") == "push":
+    if name == "push":
         event = _event(environ)
         before = _sha(event.get("before"), "the push event's before")
         after = _sha(event.get("after"), "the push event's after")
         return Push(branch, before, after, pushed=True)
-    if environ.get("GITHUB_EVENT_NAME") == "pull_request":
+    if name == "pull_request":
         base, head = _pull_request(root, environ)
         return Push(branch, None, head, pushed=False, base=base)
     return Push(branch, None, _sha(environ.get("GITHUB_SHA"), "GITHUB_SHA"), pushed=False)

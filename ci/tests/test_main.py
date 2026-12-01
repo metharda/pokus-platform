@@ -165,6 +165,164 @@ def test_a_malformed_pull_request_event_is_refused(
     assert str(raised.value) == NO_EVENT
 
 
+UNKNOWN = (
+    "GITHUB_EVENT_NAME is {!r}: the checks read a run of push, pull_request, workflow_dispatch"
+)
+UNKNOWN += ", and of no other event"
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "pull_request_target",
+        "merge_group",
+        "schedule",
+        "workflow_run",
+        "release",
+        "Push",
+        "push ",
+        "",
+    ],
+)
+def test_an_event_the_checks_do_not_know_is_refused_by_its_name(
+    repo: Repo, tmp_path: Path, name: str
+) -> None:
+    # The event file is a whole pull request's: no other event is read as one.
+    environ = actions(tmp_path, "main", pull_request(), name=name)
+    with pytest.raises(InputError) as raised:
+        push_inputs(repo.path, environ)
+    assert str(raised.value) == UNKNOWN.format(name)
+    if not name:
+        del environ["GITHUB_EVENT_NAME"]
+        with pytest.raises(InputError) as raised:
+            push_inputs(repo.path, environ)
+        assert str(raised.value) == UNKNOWN.format("")
+
+
+def test_an_unknown_event_is_refused_before_the_rest_of_the_run_is_read(
+    repo: Repo, tmp_path: Path
+) -> None:
+    # The ref's name is no branch's, the commit is no hash and the event file is not
+    # there: the refusal is still the event's, so the log says what is wrong with the run.
+    environ = actions(tmp_path, "no branch's name", {}, name="pull_request_target", sha="")
+    environ["GITHUB_EVENT_PATH"] = str(tmp_path / "no-such-event.json")
+    with pytest.raises(InputError) as raised:
+        push_inputs(repo.path, environ)
+    assert str(raised.value) == UNKNOWN.format("pull_request_target")
+
+
+@pytest.mark.parametrize("check", ["privacy", "commits"])
+def test_the_command_line_and_the_gate_run_no_check_on_an_unknown_event(
+    repo: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    check: str,
+) -> None:
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(privacy if check == "privacy" else commits, "run", recorder(calls))
+    monkeypatch.setattr(gate, "tool", lambda *args: Outcome("passed", ["ok"]))
+    environ = actions(tmp_path, "main", pull_request(), name="pull_request_target")
+    for key, value in environ.items():
+        monkeypatch.setenv(key, value)
+    assert cli.main([check]) == 1
+    if check == "privacy":
+        assert cli.main([check, "--root", str(repo.path)]) == 1
+    said: list[str] = []
+    assert gate.run(repo.path, None, printer=said.append, environ=environ) is False
+    assert calls == []
+    refusal = UNKNOWN.format("pull_request_target")
+    printed = [line for line in capsys.readouterr().out.splitlines() if not line.startswith("::")]
+    assert printed == [refusal] * (2 if check == "privacy" else 1)
+    assert refusal in said
+
+
+def test_a_run_that_would_read_no_commit_is_refused_and_does_not_pass(
+    pulled: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    # A pull_request_target run: GITHUB_SHA is the base branch's tip, so the range read
+    # from it is empty, while the pull request holds a commit of another identity.
+    head = pulled.commit("A change", author=OTHER)
+    environ = actions(tmp_path, "main", pull_request("main", head), name="pull_request_target")
+    for key, value in {**environ, "GITHUB_SHA": pulled.root}.items():
+        monkeypatch.setenv(key, value)
+    assert (cli.main(["commits"]), cli.main(["privacy"])) == (1, 1)
+    printed = [line for line in capsys.readouterr().out.splitlines() if not line.startswith("::")]
+    assert printed == [UNKNOWN.format("pull_request_target")] * 2
+    # Read as the manual run it is not, it passes with nothing checked.
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    assert cli.main(["commits"]) == 0
+    scope = f"origin/main..{pulled.root} (branch main, no push event)"
+    assert capsys.readouterr().out.splitlines() == [f"commits: 0 commit(s) checked ({scope})"]
+
+
+def test_a_manual_run_on_a_branch_checks_what_a_push_to_it_would(
+    pulled: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    pulled.git("checkout", "-q", "-b", "moving/on")
+
+    def said(name: str, tip: str, before: str = "") -> list[str]:
+        event: dict[str, object] = {"inputs": {}}
+        if name == "push":
+            event = {"before": before or pulled.root, "after": tip}
+        for key, value in actions(tmp_path, "moving/on", event, name=name, sha=tip).items():
+            monkeypatch.setenv(key, value)
+        status = (cli.main(["commits"]), cli.main(["privacy"]))
+        lines = [line for line in capsys.readouterr().out.splitlines() if not line.startswith("::")]
+        return [str(status), *lines]
+
+    # Nothing on the branch yet: each run's log says that it checked 0 commits.
+    tip = pulled.head()
+    scope = f"origin/main..{tip} (branch moving/on"
+    assert said("push", tip) == [
+        "(0, 0)",
+        f"commits: 0 commit(s) checked ({scope}))",
+        f"privacy: 0 file(s) and 0 commit(s) of {scope}) scanned",
+    ]
+    assert said("workflow_dispatch", tip) == [
+        "(0, 0)",
+        f"commits: 0 commit(s) checked ({scope}, no push event))",
+        f"privacy: 0 file(s) and 0 commit(s) of {scope}, no push event) scanned",
+    ]
+    # Two commits on the branch, the second one pushed alone: the push's run reads both,
+    # as the manual run does, and each log says that it checked 2 commits.
+    first = pulled.commit("A change")
+    tip = pulled.commit("Another change")
+    scope = f"origin/main..{tip} (branch moving/on"
+    assert said("push", tip, before=first) == [
+        "(0, 0)",
+        f"commits: 2 commit(s) checked ({scope}))",
+        f"privacy: 0 file(s) and 2 commit(s) of {scope}) scanned",
+    ]
+    assert said("workflow_dispatch", tip) == [
+        "(0, 0)",
+        f"commits: 2 commit(s) checked ({scope}, no push event))",
+        f"privacy: 0 file(s) and 2 commit(s) of {scope}, no push event) scanned",
+    ]
+    # A third, of another identity: both runs refuse it, and the scan reads the three.
+    tip = pulled.commit("A third change", author=OTHER)
+    scope = f"origin/main..{tip} (branch moving/on"
+    refused = [
+        "(1, 0)",
+        f"commit {tip[:12]}: the author is not the expected identity",
+        f"commit {tip[:12]}: the committer is not the expected identity",
+    ]
+    assert said("push", tip) == [
+        *refused,
+        f"privacy: 0 file(s) and 3 commit(s) of {scope}) scanned",
+    ]
+    assert said("workflow_dispatch", tip) == [
+        *refused,
+        f"privacy: 0 file(s) and 3 commit(s) of {scope}, no push event) scanned",
+    ]
+
+
 def test_a_manual_run_needs_a_commit_hash(repo: Repo, tmp_path: Path) -> None:
     environ = actions(tmp_path, "main", {}, name="workflow_dispatch", sha="HEAD")
     with pytest.raises(InputError, match=r"^GITHUB_SHA is not a commit hash"):
