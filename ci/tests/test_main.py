@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
 import sys
+from functools import partial
 from pathlib import Path
 
 import pytest
-from conftest import MAINTAINER, OTHER, TEAMMATE, Repo, person
+from conftest import OTHER, Repo, person
 
 from potka_ci import __main__ as cli
 from potka_ci import command_path, commits, gate, privacy, references
@@ -268,6 +268,8 @@ def test_the_gate_reads_the_push_from_the_environment(
 
 
 CHECKS = {"privacy": privacy, "references": references, "commits": commits}
+# The checks that read another checkout when one is given.
+ELSEWHERE = {"privacy": privacy, "references": references}
 PUBLIC_IPV4 = "8.8" + ".8.8"
 SECTION = "see " + chr(0xA7) + "3.2"
 
@@ -285,23 +287,18 @@ def elsewhere(repo: Repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Re
     return repo
 
 
-@pytest.mark.parametrize("check", sorted(CHECKS))
-def test_a_checkout_and_a_root_commit_given_reach_the_check(
+@pytest.mark.parametrize("check", sorted(ELSEWHERE))
+def test_a_checkout_given_reaches_the_check(
     repo: Repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, check: str
 ) -> None:
     calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(CHECKS[check], "run", recorder(calls))
+    monkeypatch.setattr(ELSEWHERE[check], "run", recorder(calls))
     monkeypatch.setattr(cli, "ROOT", tmp_path / "this-repository-is-not-read")
     for key, value in actions(tmp_path, "moving/on", {"before": BEFORE, "after": AFTER}).items():
         monkeypatch.setenv(key, value)
     assert cli.main([check, "--root", str(repo.path)]) == 0
     push: tuple[object, ...] = (repo.path, "moving/on", BEFORE, AFTER)
-    # Another checkout's commit check is given its team's identities: none are set here.
-    given = {"commits": {"identities": "", "pushed": True}}.get(check, {"pushed": True})
-    assert calls == [(repo.path, {}) if check == "references" else (*push, given)]
-    if check == "commits":
-        assert cli.main([check, "--root", str(repo.path), "--root-commit", "3" * 40]) == 0
-        assert calls[1:] == [(*push, {"root_commit": "3" * 40, **given})]
+    assert calls == [(repo.path, {}) if check == "references" else (*push, {"pushed": True})]
 
 
 @pytest.mark.parametrize("check", sorted(CHECKS))
@@ -316,23 +313,18 @@ def test_without_a_checkout_given_a_check_reads_this_repository(
     assert cli.main([check]) == 0
     push: tuple[object, ...] = (repo.path, "moving/on", BEFORE, AFTER)
     assert calls == [(repo.path, {}) if check == "references" else (*push, {"pushed": True})]
-    if check == "commits":
-        assert cli.main([check, "--root-commit", "3" * 40]) == 0
-        assert calls[1:] == [(*push, {"root_commit": "3" * 40, "pushed": True})]
 
 
-def test_another_checkout_passes_the_three_checks(
+def test_another_checkout_passes_its_two_checks(
     elsewhere: Repo, capsys: pytest.CaptureFixture[str]
 ) -> None:
     root = str(elsewhere.path)
     scope = "origin/main..HEAD (branch moving/on, no push event)"
     assert cli.main(["references", "--root", root]) == 0
     assert cli.main(["privacy", "--root", root]) == 0
-    assert cli.main(["commits", "--root", root, "--root-commit", elsewhere.root]) == 0
     assert capsys.readouterr().out.splitlines() == [
         "references: 1 file(s) and 2 commit message(s) checked",
         f"privacy: 1 file(s) and 1 commit(s) of {scope} scanned",
-        f"commits: 1 commit(s) checked ({scope})",
     ]
 
 
@@ -341,105 +333,54 @@ def test_another_checkout_s_findings_are_its_own(
 ) -> None:
     root = str(elsewhere.path)
     elsewhere.write("blueprints/web.yaml", f"# {SECTION}\nresolver: {PUBLIC_IPV4}\n")
-    sha = elsewhere.commit("Another change", author=OTHER)
+    elsewhere.commit("Another change")
     assert cli.main(["references", "--root", root]) == 1
     assert cli.main(["privacy", "--root", root]) == 1
-    assert cli.main(["commits", "--root", root, "--root-commit", elsewhere.root]) == 1
     assert capsys.readouterr().out.splitlines() == [
         "blueprints/web.yaml:1:7: section-sign",
         "blueprints/web.yaml:2:11: public IPv4 address (use 192.0.2.0/24 and the like)",
-        f"commit {sha[:12]}: the author is not the expected identity",
-        f"commit {sha[:12]}: the committer is not the expected identity",
     ]
 
 
-def test_another_repository_s_commits_need_its_root_commit(
-    elsewhere: Repo, capsys: pytest.CaptureFixture[str]
+def test_another_checkout_s_pull_request_is_read_as_its_own_commits(
+    elsewhere: Repo,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
-    root = str(elsewhere.path)
-    assert cli.main(["commits", "--root", root]) == 1
-    assert cli.main(["commits", "--root", root, "--root-commit", elsewhere.head()]) == 1
-    assert capsys.readouterr().out.splitlines() == [
-        f"the history has the root commit(s) {elsewhere.root[:12]}, not the repository's root"
-        f" commit {other[:12]}"
-        for other in (commits.ROOT_COMMIT, elsewhere.head())
-    ]
-
-
-TEAM = f"{TEAMMATE[0]} <{TEAMMATE[1]}>\n"
-
-
-def test_a_team_s_identities_reach_the_check_of_another_checkout_only(
-    repo: Repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(commits, "run", recorder(calls))
-    monkeypatch.setattr(gate, "tool", lambda *args: Outcome("passed", ["ok"]))
-    monkeypatch.setattr(privacy, "run", lambda *args, **kwargs: Outcome("passed", ["ok"]))
-    environ = actions(tmp_path, "moving/on", {"before": BEFORE, "after": AFTER})
-    for key, value in {**environ, commits.IDENTITIES_ENV: TEAM}.items():
+    # A pull request's run in another repository, which gives its checkout to the two
+    # checks: no local branch, HEAD detached at GitHub's test merge of the pull request's
+    # one commit into main.
+    head = elsewhere.head()
+    elsewhere.git("checkout", "-q", "--detach")
+    elsewhere.git("branch", "-q", "-D", "moving/on")
+    merge = elsewhere.raw_commit(
+        f"author {person(OTHER)}\ncommitter {person(commits.GITHUB)}",
+        f"Merge {head} into {elsewhere.root}\n".encode(),
+        parents=[elsewhere.root, head],
+    )
+    elsewhere.git("update-ref", "refs/remotes/pull/2/merge", merge)
+    event = pull_request("main", head)
+    for key, value in actions(tmp_path, "2/merge", event, name="pull_request", sha=merge).items():
         monkeypatch.setenv(key, value)
-    root = "3" * 40
-    # This repository: by its own root commit, by another, and in the gate.
-    monkeypatch.setattr(cli, "ROOT", repo.path)
-    assert cli.main(["commits"]) == 0
-    assert cli.main(["commits", "--root-commit", root]) == 0
-    gate.run(repo.path, None, printer=lambda line: None)
-    gate.run(repo.path, None, printer=lambda line: None, environ=dict(os.environ))
-    push: tuple[object, ...] = (repo.path, "moving/on", BEFORE, AFTER)
-    assert calls == [
-        (*push, {"pushed": True}),
-        (*push, {"root_commit": root, "pushed": True}),
-        (*push, {"pushed": True}),
-        (*push, {"pushed": True}),
-    ]
-    # Another checkout.
-    calls.clear()
-    monkeypatch.setattr(cli, "ROOT", tmp_path / "this-repository-is-not-read")
-    assert cli.main(["commits", "--root", str(repo.path), "--root-commit", root]) == 0
-    assert calls == [(*push, {"root_commit": root, "identities": TEAM, "pushed": True})]
-
-
-def test_another_checkout_s_team_passes_and_no_output_names_an_identity(
-    elsewhere: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
     root = str(elsewhere.path)
-    check = ["commits", "--root", root, "--root-commit", elsewhere.root]
-    scope = "origin/main..HEAD (branch moving/on, no push event)"
-    teammate_s = elsewhere.commit("Add a scenario", author=TEAMMATE)
-    refused = [
-        f"commit {teammate_s[:12]}: the author is not the expected identity",
-        f"commit {teammate_s[:12]}: the committer is not the expected identity",
+    assert cli.main(["privacy", "--root", root]) == 0
+    assert cli.main(["references", "--root", root]) == 0
+    # The scan's range ends at the pull request's head, so the test merge is not one of
+    # its commits. The references check reads every message HEAD reaches, the merge's too.
+    scope = f"origin/main..{head} (branch 2/merge, no push event)"
+    assert capsys.readouterr().out.splitlines() == [
+        f"privacy: 1 file(s) and 1 commit(s) of {scope} scanned",
+        "references: 1 file(s) and 3 commit message(s) checked",
     ]
-    assert cli.main(check) == 1
-    monkeypatch.setenv(commits.IDENTITIES_ENV, TEAM)
-    assert cli.main(check) == 0
-    # This repository's own check does not read the variable, even with the same history.
-    monkeypatch.setattr(cli, "ROOT", elsewhere.path)
-    assert cli.main(["commits", "--root-commit", elsewhere.root]) == 1
-    monkeypatch.setattr(cli, "ROOT", elsewhere.path.parent / "this-repository-is-not-read")
-    other_s = elsewhere.commit("Another change", author=OTHER)
-    assert cli.main(check) == 1
-    monkeypatch.setenv(commits.IDENTITIES_ENV, f"{TEAM}{OTHER[0]} {OTHER[1]}\n")
-    assert cli.main(check) == 1
-    out, err = capsys.readouterr()
-    assert out.splitlines() == [
-        *refused,
-        f"commits: 2 commit(s) checked ({scope})",
-        *refused,
-        f"commit {other_s[:12]}: the author is not the expected identity",
-        f"commit {other_s[:12]}: the committer is not the expected identity",
-        "POTKA_CATALOG_IDENTITIES: line 2 is not of the form Name <address>",
-    ]
-    assert not [word for who in (MAINTAINER, OTHER, TEAMMATE) for word in who if word in out + err]
 
 
 @pytest.fixture
-def pulled(repo: Repo, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Repo:
-    """Another repository with main fetched and a team; this repository cannot be read."""
-    monkeypatch.setattr(cli, "ROOT", tmp_path / "this-repository-is-not-read")
+def pulled(repo: Repo, monkeypatch: pytest.MonkeyPatch) -> Repo:
+    """A repository read as this one, with its own root commit, main fetched, HEAD detached."""
+    monkeypatch.setattr(cli, "ROOT", repo.path)
+    monkeypatch.setattr(commits, "run", partial(commits.run, root_commit=repo.root))
     monkeypatch.setenv(privacy.DENYLIST_ENV, "x-y")
-    monkeypatch.setenv(commits.IDENTITIES_ENV, TEAM)
     repo.set_origin_main(repo.root)
     repo.git("checkout", "-q", "--detach")
     return repo
@@ -457,8 +398,8 @@ def test_a_pull_request_s_run_checks_its_commits_and_not_github_s_test_merge(
     # author is GitHub's choice (here one that no rule accepts).
     pulled.write("scenarios/a.yaml", "id: a\n")
     pulled.git("add", "scenarios/a.yaml")
-    pulled.commit("Add a scenario", author=TEAMMATE)
-    head = pulled.commit("Add its ground truth", author=TEAMMATE)
+    pulled.commit("Add a scenario")
+    head = pulled.commit("Add its ground truth")
     merge = pulled.raw_commit(
         f"author {person(OTHER)}\ncommitter {person(commits.GITHUB)}",
         f"Merge {head} into {pulled.root}\n".encode(),
@@ -470,16 +411,16 @@ def test_a_pull_request_s_run_checks_its_commits_and_not_github_s_test_merge(
     event = pull_request("main", head)
     for key, value in actions(tmp_path, "2/merge", event, name="pull_request", sha=merge).items():
         monkeypatch.setenv(key, value)
-    check = ["commits", "--root", str(pulled.path), "--root-commit", pulled.root]
+    check = ["commits"]
     assert cli.main(check) == 0
-    assert cli.main(["privacy", "--root", str(pulled.path)]) == 0
+    assert cli.main(["privacy"]) == 0
     # Read up to GITHUB_SHA, as a run of another event is, the test merge is a third commit.
     monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
     assert cli.main(check) == 1
     # The files a check reads are the checkout's, which is the test merge's tree.
     monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
     pulled.write("scenarios/b.yaml", f"resolver: {PUBLIC_IPV4}\n")
-    assert cli.main(["privacy", "--root", str(pulled.path)]) == 1
+    assert cli.main(["privacy"]) == 1
     scope = f"origin/main..{head} (branch 2/merge, no push event)"
     assert capsys.readouterr().out.splitlines() == [
         f"commits: 2 commit(s) checked ({scope})",
@@ -501,10 +442,7 @@ def test_a_pull_request_s_event_that_cannot_be_used_fails_the_checks(
     environ = actions(tmp_path, "2/merge", pull_request("main", HEAD_SHA), name="pull_request")
     for key, value in environ.items():
         monkeypatch.setenv(key, value)
-    checks = (
-        ["commits", "--root", str(pulled.path), "--root-commit", pulled.root],
-        ["privacy", "--root", str(pulled.path)],
-    )
+    checks = (["commits"], ["privacy"])
     # A head that the checkout does not have; an event file that is not there; one cut short.
     assert [cli.main(check) for check in checks] == [1, 1]
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "no-such-event.json"))
@@ -527,15 +465,15 @@ def test_a_pull_request_to_another_branch_is_read_against_that_branch(
     # The base branch holds a commit that main does not have and that no rule accepts:
     # read against main it would be one of the pull request's commits.
     released = pulled.commit("On the release branch", author=OTHER)
-    head = pulled.commit("A fix for the release", author=TEAMMATE)
+    head = pulled.commit("A fix for the release")
     event = pull_request("release/1", head)
     for key, value in actions(tmp_path, "3/merge", event, name="pull_request").items():
         monkeypatch.setenv(key, value)
-    check = ["commits", "--root", str(pulled.path), "--root-commit", pulled.root]
+    check = ["commits"]
     assert cli.main(check) == 1
     pulled.git("update-ref", "refs/remotes/origin/release/1", released)
     assert cli.main(check) == 0
-    assert cli.main(["privacy", "--root", str(pulled.path)]) == 0
+    assert cli.main(["privacy"]) == 0
     scope = f"origin/release/1..{head} (branch 3/merge, no push event)"
     assert capsys.readouterr().out.splitlines() == [
         "origin/release/1 is not fetched: fetch it (the range is origin/release/1..)",
@@ -555,19 +493,17 @@ def test_a_relative_checkout_is_read_from_the_working_directory(
     for given in (elsewhere.path.name, "link", f"link/../{elsewhere.path.name}"):
         assert cli.main(["references", "--root", given]) == 0
         assert cli.main(["privacy", "--root", given]) == 0
-        assert cli.main(["commits", "--root", given, "--root-commit", elsewhere.root]) == 0
     assert (
         capsys.readouterr().out.splitlines()
         == [
             "references: 1 file(s) and 2 commit message(s) checked",
             f"privacy: 1 file(s) and 1 commit(s) of {scope} scanned",
-            f"commits: 1 commit(s) checked ({scope})",
         ]
         * 3
     )
 
 
-@pytest.mark.parametrize("check", sorted(CHECKS))
+@pytest.mark.parametrize("check", sorted(ELSEWHERE))
 def test_a_checkout_given_is_the_top_of_a_working_tree(
     elsewhere: Repo,
     monkeypatch: pytest.MonkeyPatch,
@@ -576,7 +512,7 @@ def test_a_checkout_given_is_the_top_of_a_working_tree(
     check: str,
 ) -> None:
     calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(CHECKS[check], "run", recorder(calls))
+    monkeypatch.setattr(ELSEWHERE[check], "run", recorder(calls))
     below = elsewhere.path / "blueprints"
     below.mkdir()
     bare = tmp_path / "bare.git"
@@ -604,14 +540,14 @@ def test_a_checkout_given_is_the_top_of_a_working_tree(
     assert calls == []
 
 
-@pytest.mark.parametrize("check", sorted(CHECKS))
+@pytest.mark.parametrize("check", sorted(ELSEWHERE))
 def test_a_checkout_given_is_not_this_repository(
     repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], check: str
 ) -> None:
     # make runs the checks in a directory of this repository: a relative path that is one
     # level short names this repository, which would pass in the other's place.
     calls: list[tuple[object, ...]] = []
-    monkeypatch.setattr(CHECKS[check], "run", recorder(calls))
+    monkeypatch.setattr(ELSEWHERE[check], "run", recorder(calls))
     monkeypatch.setattr(cli, "ROOT", repo.path)
     below = repo.path / "platform"
     below.mkdir()
@@ -624,14 +560,12 @@ def test_a_checkout_given_is_not_this_repository(
     assert calls == []
 
 
-@pytest.mark.parametrize("given", ["abc", "HEAD", "A" * 40, "0" * 39, "0" * 41, "0" * 40 + "\n"])
-def test_a_root_commit_given_is_a_commit_hash(
-    capsys: pytest.CaptureFixture[str], given: str
-) -> None:
-    with pytest.raises(SystemExit) as raised:
-        cli.main(["commits", "--root-commit", given])
-    assert raised.value.code == 2
-    assert "argument --root-commit: not a commit hash (40 hex digits)" in capsys.readouterr().err
+def test_the_commit_check_reads_this_repository_only(capsys: pytest.CaptureFixture[str]) -> None:
+    for option in (["--root", "."], ["--root-commit", "3" * 40]):
+        with pytest.raises(SystemExit) as raised:
+            cli.main(["commits", *option])
+        assert raised.value.code == 2
+        assert f"unrecognized arguments: {' '.join(option)}" in capsys.readouterr().err
 
 
 RECORDER = """\
@@ -639,8 +573,6 @@ import json, os, sys
 with open(sys.argv[1], "w") as out:
     json.dump({"argv": sys.argv[2:], "ref": os.environ.get("GITHUB_REF_NAME")}, out)
 """
-# The same, with a team's identities as the tool finds them in its environment.
-TEAM_RECORDER = RECORDER.replace("GITHUB_REF_NAME", "POTKA_CATALOG_IDENTITIES")
 
 
 @pytest.mark.parametrize("target", ["privacy", "commits"])
@@ -671,21 +603,16 @@ CATALOG_TARGETS = [
     ("catalog-lint", ["potka", "catalog", "lint", "{catalog}"]),
     ("catalog-privacy", ["privacy", "--root", "{catalog}"]),
     ("catalog-references", ["references", "--root", "{catalog}"]),
-    ("catalog-commits", ["commits", "--root", "{catalog}", "--root-commit", "{root_commit}"]),
 ]
 
 
 def make(
-    tmp_path: Path,
-    target: str,
-    *variables: str,
-    environ: dict[str, str] | None = None,
-    recorder: str = RECORDER,
+    tmp_path: Path, target: str, *variables: str, environ: dict[str, str] | None = None
 ) -> tuple[int, str, object]:
     """Run a make target with the tools replaced by a recorder: status, output, the record."""
     tmp_path.mkdir(exist_ok=True)
     script = tmp_path / "record.py"
-    script.write_text(recorder, encoding="utf-8")
+    script.write_text(RECORDER, encoding="utf-8")
     record = tmp_path / "record.json"
     tool = f"{sys.executable} {script} {record}"
     done = subprocess.run(
@@ -704,10 +631,8 @@ def test_the_catalog_targets_name_the_catalog_s_checkout(
     tmp_path: Path, target: str, arguments: list[str]
 ) -> None:
     catalog = str(tmp_path / "a catalog")
-    values = {"catalog": catalog, "root_commit": "3" * 40}
-    status, output, recorded = make(
-        tmp_path, target, f"CATALOG={catalog}", f"ROOT_COMMIT={values['root_commit']}"
-    )
+    values = {"catalog": catalog}
+    status, output, recorded = make(tmp_path, target, f"CATALOG={catalog}")
     assert (status, output) == (0, "")
     assert recorded == {"argv": [a.format(**values) for a in arguments], "ref": None}
 
@@ -716,37 +641,19 @@ def test_the_catalog_targets_name_the_catalog_s_checkout(
 def test_a_catalog_target_without_its_checkout_runs_nothing(
     tmp_path: Path, target: str, arguments: list[str]
 ) -> None:
-    status, output, recorded = make(tmp_path, target, f"ROOT_COMMIT={'3' * 40}")
+    status, output, recorded = make(tmp_path, target)
     assert status == 2
     assert output.splitlines()[0] == f"{target}: CATALOG=<path of the catalog checkout>"
     assert recorded is None
 
 
-def test_the_catalog_s_commit_check_needs_its_root_commit(tmp_path: Path) -> None:
+def test_no_target_checks_a_catalog_s_commits(tmp_path: Path) -> None:
     status, output, recorded = make(tmp_path, "catalog-commits", f"CATALOG={tmp_path}")
     assert status == 2
-    assert output.splitlines()[0] == (
-        "catalog-commits: ROOT_COMMIT=<the root commit of the catalog's repository>"
-    )
+    # make's own words; how it quotes the target differs from one version to the next.
+    assert "No rule to make target" in output
+    assert "catalog-commits" in output
     assert recorded is None
-
-
-def test_the_catalog_s_commit_check_finds_the_team_in_its_environment(tmp_path: Path) -> None:
-    # Two lines and a "$": make hands the value on as it is, in no recipe and no shell.
-    team = TEAM + "Researcher $(Four) <researcher4@example.org>\n"
-    status, output, recorded = make(
-        tmp_path,
-        "catalog-commits",
-        f"CATALOG={tmp_path}",
-        f"ROOT_COMMIT={'3' * 40}",
-        environ={"POTKA_CATALOG_IDENTITIES": team},
-        recorder=TEAM_RECORDER,
-    )
-    assert (status, output) == (0, "")
-    assert recorded == {
-        "argv": ["commits", "--root", str(tmp_path), "--root-commit", "3" * 40],
-        "ref": team,
-    }
 
 
 OWN_TARGETS = ["privacy", "references", "commits"]
@@ -759,37 +666,22 @@ def test_a_target_of_this_repository_runs_its_check_without_a_catalog(
     ran = (0, "", {"argv": [target], "ref": None})
     assert make(tmp_path / "plain", target) == ran
     # A variable given as empty is not given, on the command line or in the environment.
-    assert make(tmp_path / "empty", target, "CATALOG=", "ROOT_COMMIT=") == ran
-    assert make(tmp_path / "env", target, environ={"CATALOG": "", "ROOT_COMMIT": ""}) == ran
+    assert make(tmp_path / "empty", target, "CATALOG=") == ran
+    assert make(tmp_path / "env", target, environ={"CATALOG": ""}) == ran
 
 
 @pytest.mark.parametrize("target", OWN_TARGETS)
-@pytest.mark.parametrize(
-    "variables",
-    [
-        ["CATALOG=../../a-catalog"],
-        [f"ROOT_COMMIT={'3' * 40}"],
-        ["CATALOG=../../a-catalog", f"ROOT_COMMIT={'3' * 40}"],
-    ],
-)
-def test_a_target_of_this_repository_takes_no_catalog(
-    tmp_path: Path, target: str, variables: list[str]
-) -> None:
-    status, output, recorded = make(tmp_path, target, *variables)
+def test_a_target_of_this_repository_takes_no_catalog(tmp_path: Path, target: str) -> None:
+    status, output, recorded = make(tmp_path, target, "CATALOG=../../a-catalog")
     assert status == 2
-    assert output.splitlines()[0] == (
-        f"{target}: checks this repository and takes no CATALOG or ROOT_COMMIT;"
-        f" catalog-{target} checks a catalog"
-    )
+    where = "" if target == "commits" else f"; catalog-{target} checks a catalog"
+    assert output.splitlines()[0] == f"{target}: checks this repository and takes no CATALOG{where}"
     assert recorded is None
 
 
 @pytest.mark.parametrize("target", OWN_TARGETS)
-@pytest.mark.parametrize("variable", ["CATALOG", "ROOT_COMMIT"])
-def test_a_catalog_in_the_environment_is_refused_too(
-    tmp_path: Path, target: str, variable: str
-) -> None:
-    status, output, recorded = make(tmp_path, target, environ={variable: "../../a-catalog"})
+def test_a_catalog_in_the_environment_is_refused_too(tmp_path: Path, target: str) -> None:
+    status, output, recorded = make(tmp_path, target, environ={"CATALOG": "../../a-catalog"})
     assert status == 2
     assert output.splitlines()[0].startswith(f"{target}: checks this repository and takes no ")
     assert recorded is None

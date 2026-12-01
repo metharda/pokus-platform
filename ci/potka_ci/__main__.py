@@ -1,14 +1,12 @@
 """Command line: ``python -m potka_ci <check> [options]``.
 
-The privacy, references and commit checks read this repository, or with
+The privacy and references checks read this repository, or with
 ``--root`` another checkout, by the same rules: the rules are this
 repository's files, and the tree, the history and the range are the other
 checkout's. A relative path is taken from the working directory; a path
 that is this repository is refused, so that a wrong path cannot check this
-repository in another's place. The commit check takes that repository's
-root commit with ``--root-commit``, and the identities its team registers
-from the environment (``POTKA_CATALOG_IDENTITIES``): for another checkout
-only, never for this repository.
+repository in another's place. The commit check reads this repository
+only: its one identity is the author of this repository's root commit.
 """
 
 from __future__ import annotations
@@ -17,9 +15,7 @@ import argparse
 import os
 import sys
 from collections.abc import Sequence
-from functools import partial
 from pathlib import Path
-from typing import TypedDict
 
 from potka_ci import (
     build,
@@ -35,25 +31,12 @@ from potka_ci import (
     todos,
 )
 from potka_ci.outcome import Outcome
-from potka_ci.push import SHA_RE, run_on_push
+from potka_ci.push import run_on_push
 from potka_ci.repo import GitError, git
 
 ROOT = Path(__file__).resolve().parents[2]
 # The checks that read a checkout and nothing else of this repository but their rules.
-ELSEWHERE = ("privacy", "references", "commits")
-
-
-class _Given(TypedDict, total=False):
-    """What the command line gives the commit check beside the run's range."""
-
-    root_commit: str
-    identities: str
-
-
-def _commit(text: str) -> str:
-    if not SHA_RE.fullmatch(text):
-        raise argparse.ArgumentTypeError("not a commit hash (40 hex digits)")
-    return text
+ELSEWHERE = ("privacy", "references")
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -67,18 +50,13 @@ def _parser() -> argparse.ArgumentParser:
     checks = parser.add_subparsers(dest="check", required=True, metavar="CHECK")
     p = checks.add_parser("privacy", help="no personal or installation-specific data")
     r = checks.add_parser("references", help="no reference outside the product's own terms")
-    c = checks.add_parser("commits", help="every commit of the range has an expected identity")
-    for elsewhere in (p, r, c):
+    checks.add_parser("commits", help="every commit of the range is the maintainer's")
+    for elsewhere in (p, r):
         elsewhere.add_argument(
             "--root",
             type=Path,
             help="the checkout to check instead of this repository (the top of its working tree)",
         )
-    c.add_argument(
-        "--root-commit",
-        type=_commit,
-        help="the root commit of the repository checked (this repository's when not given)",
-    )
     k = checks.add_parser("contract", help="the release against pokus-infrastructure's contract")
     k.add_argument("--infra", type=Path, required=True, help="pokus-infrastructure at INFRA_PIN")
     b = checks.add_parser("build", help="pokus-infrastructure's build of the release")
@@ -145,22 +123,14 @@ def _checkout(given: Path | None) -> Path:
 
 
 def _elsewhere(args: argparse.Namespace) -> Outcome:
-    """Run the privacy, references or commit check on the checkout the arguments name."""
+    """Run the privacy or the references check on the checkout the arguments name."""
     try:
         root = _checkout(args.root)
     except GitError as exc:
         return Outcome("failed", [str(exc)])
     if args.check == "privacy":
         return run_on_push(root, os.environ, privacy.run)
-    if args.check == "references":
-        return references.run(root)
-    given: _Given = {}
-    if args.root_commit is not None:
-        given["root_commit"] = args.root_commit
-    if args.root is not None:
-        # A team's identities count for another checkout, never for this repository.
-        given["identities"] = os.environ.get(commits.IDENTITIES_ENV, "")
-    return run_on_push(root, os.environ, partial(commits.run, **given))
+    return references.run(root)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -181,6 +151,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0 if ok else 1
     if args.check in ELSEWHERE:
         outcome = _elsewhere(args)
+    elif args.check == "commits":
+        outcome = run_on_push(ROOT, os.environ, commits.run)
     elif args.check == "contract":
         outcome = contract.run(ROOT, args.infra.resolve())
     elif args.check == "build":
