@@ -3,11 +3,11 @@
 The expected identity is the author of the repository's root commit
 (``ROOT_COMMIT``), read from git when the check runs, so no identity is
 written in the repository; a history with any other root is refused.
-Another repository is checked with its own root commit, given on the
-command line. The commits checked are those of
+The commits checked are those of
 :func:`potka_ci.repo.push_range`: on a branch other than main, and in a
 run without a push event, every commit not on main yet
-(``origin/main..AFTER``); on a push to main, the push's ``BEFORE..AFTER``
+(``origin/main..AFTER``; a pull request's run reads against its own base
+branch, ``origin/BASE..AFTER``); on a push to main, the push's ``BEFORE..AFTER``
 (the whole history without a known ``BEFORE``). A shallow checkout is
 refused: its cut-off history could hide commits.
 
@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from potka_ci.outcome import Outcome, from_findings
-from potka_ci.repo import GitError, git, git_bytes, push_range
+from potka_ci.repo import MAIN, GitError, git, git_bytes, push_range
 
 PATTERNS_FILE = Path(__file__).resolve().parents[1] / "attribution-patterns"
 # The repository's root commit: its author is the expected identity.
@@ -246,6 +246,7 @@ def run(
     after: str = "HEAD",
     root_commit: str = ROOT_COMMIT,
     pushed: bool = True,
+    base: str = MAIN,
 ) -> Outcome:
     """Check the commits of the run's range.
 
@@ -256,6 +257,7 @@ def run(
         after: The pushed commit.
         root_commit: The repository's root commit.
         pushed: Whether the run is a push event's.
+        base: The branch whose commits are not checked again.
 
     Returns:
         The outcome.
@@ -265,7 +267,7 @@ def run(
     try:
         patterns = load_patterns()
         expected = expected_identity(root, after, root_commit)
-        commits, scope = push_range(root, branch, before, after, pushed)
+        commits, scope = push_range(root, branch, before, after, pushed, base)
         findings = [
             f for sha in commits for f in check_commit(read_commit(root, sha), expected, patterns)
         ]

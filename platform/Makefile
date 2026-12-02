@@ -5,11 +5,10 @@
 # Incus API extract is made from (make incus-sources fetches them).
 # CATALOG names a checkout of a catalog, which the catalog-* targets lint and
 # check by this repository's rules; a relative path is taken from this
-# directory. ROOT_COMMIT is that repository's root commit: its author is the
-# author and, a merge made on github.com aside, the committer that every
-# commit of the catalog must have. privacy, references and commits check
-# this repository only: given either variable they refuse to run, so that a
-# catalog- target written without its prefix cannot pass in a catalog's place.
+# directory. privacy, references and commits check this repository only:
+# given the variable they refuse to run, so that none of them can pass in a
+# catalog's place. catalog-privacy and catalog-references check a catalog;
+# no target checks a catalog's commits.
 #
 # The file BUILD_PYTHON at the repository's root holds the one Python
 # version of the development environment, the build check, the gate and CI.
@@ -26,7 +25,6 @@ UV ?= uv
 INFRA ?=
 INCUS ?=
 CATALOG ?=
-ROOT_COMMIT ?=
 VERBOSE ?=
 # The file of real-host checks that e2e-real runs.
 E2E ?= tests/e2e_real/incus_real.py
@@ -48,11 +46,11 @@ CODE := packages tests ../ci
 NEED_INFRA = @test -n "$(INFRA)" || { echo "$@: INFRA=<path of the pokus-infrastructure checkout at INFRA_PIN>"; exit 2; }
 NEED_INCUS = @test -n "$(INCUS)" || { echo "$@: INCUS=<path of the directory of the two files of Incus's repository>"; exit 2; }
 NEED_CATALOG = @test -n "$(CATALOG)" || { echo "$@: CATALOG=<path of the catalog checkout>"; exit 2; }
-# $(call OWN_CHECK,<check>): a check of this repository, or the refusal when a
-# catalog is given. One recipe line, so that nothing runs after a refusal
-# (make -i included); make only tests the variables and never writes them
-# into the recipe.
-OWN_CHECK = $(if $(CATALOG)$(ROOT_COMMIT),@echo "$@: checks this repository and takes no CATALOG or ROOT_COMMIT; catalog-$@ checks a catalog"; exit 2,$(CHECK) $(1))
+# $(call OWN_CHECK,<check>,<where a catalog is checked>): a check of this
+# repository, or the refusal when a catalog is given. One recipe line, so
+# that nothing runs after a refusal (make -i included); make only tests the
+# variable and never writes it into the recipe.
+OWN_CHECK = $(if $(CATALOG),@echo "$@: checks this repository and takes no CATALOG$(2)"; exit 2,$(CHECK) $(1))
 
 .PHONY: help
 help: ## List the targets
@@ -66,6 +64,10 @@ setup: ## Python (../BUILD_PYTHON) in .python/, then the locked development envi
 .PHONY: postgres
 postgres: ## PostgreSQL 18.6 (the lab's version) from conda-forge, each file checked by sha256, in .postgres/
 	tests/postgres/install.sh
+
+.PHONY: opa
+opa: ## OPA (the lab's version, tests/opa/opa.lock), checked by sha256 before it may run, in .opa/
+	tests/opa/install.sh
 
 .PHONY: lock
 lock: ## Update uv.lock
@@ -95,6 +97,14 @@ schemas: ## Write the JSON Schemas of the catalog's files and of the tool regist
 .PHONY: tools
 tools: ## Write what the tool registry (tools/registry/) is compiled to: the model's tool schemas, the policy data, docs/tools.md
 	$(CHECK) generated --write tools
+
+.PHONY: bundle
+bundle: ## Write the hash of the policy bundle (policy/potka/bundle/data.json) from the bundle's other files
+	$(CHECK) generated --write bundle
+
+.PHONY: policy
+policy: ## The policy bundle with the lab's OPA: opa check, its format, its cases, every line tried (make opa first)
+	$(CHECK) policy
 
 .PHONY: primitives
 primitives: ## Write docs/primitives.md, the page of the fault primitives and probes, from the library
@@ -132,11 +142,11 @@ build: ## pokus-infrastructure's build of the release, and the built release (IN
 
 .PHONY: privacy
 privacy: ## No personal or installation-specific data (denylist: POTKA_PRIVACY_DENYLIST)
-	$(call OWN_CHECK,privacy)
+	$(call OWN_CHECK,privacy,; catalog-$@ checks a catalog)
 
 .PHONY: references
 references: ## No reference outside the product's own terms
-	$(call OWN_CHECK,references)
+	$(call OWN_CHECK,references,; catalog-$@ checks a catalog)
 
 .PHONY: commits
 commits: ## Every commit of the range is the maintainer's
@@ -156,12 +166,6 @@ catalog-privacy: ## The privacy scan of a catalog checkout (CATALOG=<path>)
 catalog-references: ## The references check of a catalog checkout (CATALOG=<path>)
 	$(NEED_CATALOG)
 	$(CHECK) references --root "$(CATALOG)"
-
-.PHONY: catalog-commits
-catalog-commits: ## The commit check of a catalog checkout (CATALOG=<path> ROOT_COMMIT=<its root commit>)
-	$(NEED_CATALOG)
-	@test -n "$(ROOT_COMMIT)" || { echo "$@: ROOT_COMMIT=<the root commit of the catalog's repository>"; exit 2; }
-	$(CHECK) commits --root "$(CATALOG)" --root-commit "$(ROOT_COMMIT)"
 
 .PHONY: verify-todos
 verify-todos: ## List the open verification markers; fails while any remain (the gate warns)
