@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,7 @@ from potka_testing.contract import Database
 from potka_testing.executor import host_files, principals_file, process
 from potka_testing.orchestrator import FakeOrchestrator
 from potka_testing.pipelines import MIGRATOR
+from potka_testing.postgres import socket_directory
 from potka_testing.records import insert_run, seed
 from potka_testing.registrations import RUN, registration
 
@@ -28,6 +29,13 @@ STARTED = "potka.exec.started"
 @pytest.fixture
 def anyio_backend() -> str:
     return "asyncio"
+
+
+@pytest.fixture
+def database_socket(migrated_database: Database) -> Iterator[str]:
+    """The socket directory through which the process reaches the tests' server."""
+    with socket_directory(migrated_database.server) as directory:
+        yield directory
 
 
 def own_call(ident: str, tool: str = "list_nodes", **args: str) -> bytes:
@@ -76,11 +84,15 @@ def rows(database: Database, table: str) -> list[tuple[Any, ...]]:
 
 
 async def test_the_process_serves_a_run_and_a_new_start_knows_none_of_it(
-    migrated_database: Database, opa_server: str, orchestrator: FakeOrchestrator, tmp_path: Path
+    migrated_database: Database,
+    database_socket: str,
+    opa_server: str,
+    orchestrator: FakeOrchestrator,
+    tmp_path: Path,
 ) -> None:
     host = tmp_path / "host"
     host.mkdir()
-    host_files(host, opa_url=opa_server, database=migrated_database)
+    host_files(host, opa_url=opa_server, database=migrated_database, socket_dir=database_socket)
     paths = principals_file(host, orchestrator=orchestrator.socket)
     async with process(host, paths) as logged, async_client(paths["api"], timeout=20) as api:
         await until(lambda: orchestrator.taken)
@@ -140,11 +152,15 @@ async def test_the_process_serves_a_run_and_a_new_start_knows_none_of_it(
 
 
 async def test_the_process_reads_no_body_beyond_the_limit_and_answers_on(
-    migrated_database: Database, opa_server: str, orchestrator: FakeOrchestrator, tmp_path: Path
+    migrated_database: Database,
+    database_socket: str,
+    opa_server: str,
+    orchestrator: FakeOrchestrator,
+    tmp_path: Path,
 ) -> None:
     host = tmp_path / "host"
     host.mkdir()
-    host_files(host, opa_url=opa_server, database=migrated_database)
+    host_files(host, opa_url=opa_server, database=migrated_database, socket_dir=database_socket)
     paths = principals_file(host, orchestrator=orchestrator.socket)
     large = json.dumps({"run_id": RUN, "pad": "x" * BODY_LIMIT}).encode()
 
@@ -166,11 +182,15 @@ async def test_the_process_reads_no_body_beyond_the_limit_and_answers_on(
 
 
 async def test_a_run_s_end_that_waits_when_the_process_stops_is_not_confirmed(
-    migrated_database: Database, opa_server: str, orchestrator: FakeOrchestrator, tmp_path: Path
+    migrated_database: Database,
+    database_socket: str,
+    opa_server: str,
+    orchestrator: FakeOrchestrator,
+    tmp_path: Path,
 ) -> None:
     host = tmp_path / "host"
     host.mkdir()
-    host_files(host, opa_url=opa_server, database=migrated_database)
+    host_files(host, opa_url=opa_server, database=migrated_database, socket_dir=database_socket)
     (host / "settings.json").write_text(json.dumps({"orchestrator_timeout_s": 120}))
     paths = principals_file(host, orchestrator=orchestrator.socket, config=host / "settings.json")
     async with async_client(paths["api"], timeout=60) as api:

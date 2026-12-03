@@ -247,13 +247,16 @@ def host_files(
     *,
     opa_url: str = "http://127.0.0.1:8181",
     database: Database | None = None,
+    socket_dir: str | None = None,
 ) -> None:
     """Write into DIRECTORY what the executor reads of a host beside ``principals.json``.
 
     ``endpoints.toml`` is the fixture's with the policy engine at OPA_URL,
     the certificates in DIRECTORY, and, with DATABASE, that database
-    through its server's socket. The executor's database password and its Incus certificate
-    are written beside it.
+    through the socket directory SOCKET_DIR
+    (`potka_testing.postgres.socket_directory`), which must then be given.
+    The executor's database password and its Incus certificate are written
+    beside it.
     """
     text = (FIXTURES / "endpoints.toml").read_text(encoding="utf-8")
     changes = {
@@ -262,8 +265,8 @@ def host_files(
     }
     password = PASSWORD
     if database is not None:
-        params = database.params("potka_exec")
-        changes['socket_dir = "/run/pinka/postgres"'] = f'socket_dir = "{params["host"]}"'
+        assert socket_dir is not None
+        changes['socket_dir = "/run/pinka/postgres"'] = f'socket_dir = "{socket_dir}"'
         changes['database = "potka"'] = f'database = "{database.name}"'
         password = database.passwords["potka_exec"]
     for old, new in changes.items():

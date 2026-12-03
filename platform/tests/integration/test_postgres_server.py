@@ -8,7 +8,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from potka_testing.postgres import Server, find_bindir
+from potka_testing.postgres import Server, find_bindir, socket_directory
 from psycopg import sql
 
 
@@ -34,6 +34,17 @@ def test_a_role_logs_in_with_its_password_and_only_with_it(postgres_server: Serv
     finally:
         with postgres_server.connect() as conn:
             conn.execute("DROP ROLE potka_test_login")
+
+
+def test_the_server_is_reached_through_a_socket_directory_as_a_service_reaches_it(
+    postgres_server: Server,
+) -> None:
+    params = {key: value for key, value in postgres_server.params.items() if key != "port"}
+    with socket_directory(postgres_server) as directory:
+        assert directory.startswith("/")
+        # As a service connects: the directory, and no port.
+        with psycopg.connect(**{**params, "host": directory}, dbname="postgres") as conn:
+            assert conn.execute("SELECT current_user").fetchone() == ("postgres",)
 
 
 def test_the_binaries_come_from_the_variable_then_make_postgres_then_the_newest_system_major(
