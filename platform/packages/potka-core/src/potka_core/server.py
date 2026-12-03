@@ -10,6 +10,13 @@ started, it stops accepting, lets requests in flight finish within the
 grace period, and the process exits 0. An error in the event loop is logged
 as the exception's type and frames, never asyncio's own text, which can
 hold a failed task's values.
+
+A service that has work of its own at its start and at its stop gives it
+as one block (`Lifespan`): what stands before the block's ``yield`` runs on
+the event loop before the first request is taken, what stands after it
+once the last has been answered or given up. A block that fails ends the
+service with another exit status than 0: 3 for its start, as uvicorn ends
+a server that cannot start, and 1 for its stop.
 """
 
 from __future__ import annotations
@@ -18,6 +25,7 @@ import asyncio
 import logging
 import signal
 from collections.abc import Awaitable, Callable, Mapping, MutableMapping
+from contextlib import AbstractAsyncContextManager
 from types import FrameType
 from typing import Any
 
@@ -40,6 +48,8 @@ Message = MutableMapping[str, Any]
 Receive = Callable[[], Awaitable[Message]]
 Send = Callable[[Message], Awaitable[None]]
 ASGIApp = Callable[[Scope, Receive, Send], Awaitable[None]]
+Lifespan = Callable[[], AbstractAsyncContextManager[None]]
+"""A service's own work around its serving: entered at its start, left at its stop."""
 
 
 class PeerProtocol(H11Protocol):
@@ -73,15 +83,25 @@ class PeerProtocol(H11Protocol):
 class Gate:
     """Sends each request to its socket's app if the caller is on that socket's allowlist."""
 
-    def __init__(self, apps: Mapping[str, ASGIApp], allowlists: Mapping[str, Allowlist]) -> None:
+    def __init__(
+        self,
+        apps: Mapping[str, ASGIApp],
+        allowlists: Mapping[str, Allowlist],
+        lifespan: Lifespan | None = None,
+    ) -> None:
         """Gate APPS (by socket name) with ALLOWLISTS (by socket name).
 
         Args:
             apps: Each socket's app.
             allowlists: Each socket's allowlist.
+            lifespan: The service's own work at its start and its stop,
+                if it has any.
         """
         self.apps = apps
         self.allowlists = allowlists
+        self.lifespan = lifespan
+        self.failed = False
+        """Whether the service's own start or stop failed."""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Check and dispatch one request.
@@ -93,9 +113,7 @@ class Gate:
         """
         if scope["type"] == "lifespan":
             asyncio.get_running_loop().set_exception_handler(loop_error)
-            while (await receive())["type"] != "lifespan.shutdown":
-                await send({"type": "lifespan.startup.complete"})
-            await send({"type": "lifespan.shutdown.complete"})
+            await self._life(receive, send)
             return
         identity: tuple[str, Peer] | None = (scope.get("extensions") or {}).get(PEER)
         if scope["type"] == "http" and identity is not None:
@@ -108,6 +126,33 @@ class Gate:
             await JSONResponse({"detail": "forbidden"}, status_code=403)(scope, receive, send)
         else:
             await send({"type": "websocket.close", "code": 1008})
+
+    async def _life(self, receive: Receive, send: Send) -> None:
+        """Run the service's own start, wait for the server's stop, run the service's own stop.
+
+        A start that fails is told to the server, which then takes no
+        request and stops; a stop that fails is told too. Either is
+        logged as the exception's type and frames, and kept in `failed`.
+        """
+        if self.lifespan is None:
+            while (await receive())["type"] != "lifespan.shutdown":
+                await send({"type": "lifespan.startup.complete"})
+            await send({"type": "lifespan.shutdown.complete"})
+            return
+        started = False
+        try:
+            await receive()
+            async with self.lifespan():
+                started = True
+                await send({"type": "lifespan.startup.complete"})
+                while (await receive())["type"] != "lifespan.shutdown":
+                    pass
+        except Exception:  # whatever the service's own work raises ends the service
+            self.failed = True
+            log.exception("the service's own start or stop failed")
+            await send({"type": f"lifespan.{'shutdown' if started else 'startup'}.failed"})
+            return
+        await send({"type": "lifespan.shutdown.complete"})
 
 
 def loop_error(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
@@ -150,16 +195,22 @@ def health_app(reason: str | None) -> FastAPI:
     return app
 
 
-def serve(service: str, app_for: Callable[[Socket], ASGIApp]) -> int:
+def serve(
+    service: str, app_for: Callable[[Socket], ASGIApp], lifespan: Lifespan | None = None
+) -> int:
     """Serve SERVICE's handed-over sockets until SIGTERM.
 
     Args:
         service: The service's name in the manifest.
         app_for: The app of each of its sockets.
+        lifespan: The service's own work at its start and its stop, if
+            it has any.
 
     Returns:
         The exit status: 0 after a stop, 1 when the service cannot start
-        (uvicorn ends the process with status 3 if it fails to start itself).
+        or its own stop failed. uvicorn ends the process with status 3
+        if it fails to start itself, and so when the service's own start
+        failed.
     """
     stopping: list[int] = []
 
@@ -179,8 +230,9 @@ def serve(service: str, app_for: Callable[[Socket], ASGIApp]) -> int:
         return 1
     names = {sock.getsockname(): s.name for s, sock in sockets.items()}
     protocol = type("ServiceProtocol", (PeerProtocol,), {"socket_names": names})
+    gate = Gate({s.name: app_for(s) for s in sockets}, allowlists, lifespan)
     config = uvicorn.Config(
-        Gate({s.name: app_for(s) for s in sockets}, allowlists),
+        gate,
         http=protocol,
         loop="asyncio",
         ws="none",
@@ -204,6 +256,9 @@ def serve(service: str, app_for: Callable[[Socket], ASGIApp]) -> int:
         log.info("%s stopped before serving", service)
         return 0
     server.run(sockets=list(sockets.values()))
+    if gate.failed:
+        log.error("%s stopped: its own stop failed", service)
+        return 1
     log.info("%s stopped", service)
     return 0
 

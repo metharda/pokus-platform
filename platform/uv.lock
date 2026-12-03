@@ -695,6 +695,7 @@ name = "potka-executor"
 version = "0.0.0"
 source = { editable = "packages/potka-executor" }
 dependencies = [
+    { name = "fastapi" },
     { name = "httpx" },
     { name = "potka-core" },
     { name = "potka-db" },
@@ -705,6 +706,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "fastapi", specifier = "==0.162.0" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "potka-core", editable = "packages/potka-core" },
     { name = "potka-db", editable = "packages/potka-db" },

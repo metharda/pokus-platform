@@ -42,7 +42,7 @@ def test_the_files_load() -> None:
         name: f"potka_{name}" for name in ("orch", "gw", "exec", "inject", "verify", "eval")
     }
     assert endpoints.opa is not None
-    assert endpoints.opa.decision_path == "/v1/data/potka/action/decision"
+    assert endpoints.opa.decision_path == "potka/action/decision"
     assert endpoints.incus is not None
     assert endpoints.incus.cpuset_targets == "8-15"
     # The disk budget, in bytes: the two projects' limits and the pool's volume size.

@@ -1,10 +1,11 @@
 [project]
 name = "potka-executor"
 version = "0.0.0"
-description = "The executor of the Pokus Platform (not implemented yet)."
+description = "The executor of the Pokus Platform."
 license = "Apache-2.0"
 requires-python = "==3.12.*"
 dependencies = [
+  "fastapi==0.162.0",
   "httpx==0.28.1",
   "potka-core",
   "potka-db",
