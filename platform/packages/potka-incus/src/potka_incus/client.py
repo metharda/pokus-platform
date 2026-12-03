@@ -35,14 +35,25 @@ client fetches both streams and removes the records. A command that
 outlives its wait cannot be stopped through Incus's API, and its records
 stay on the Incus host. A file is read and written through Incus's files
 API by an absolute path in its normal form.
+
+A command can write without end, and a file can be of any size. A caller
+that cannot hold whatever comes reads with a cap (:meth:`Incus.exec_capped`,
+``most`` of :meth:`Incus.read_file`): the answer is taken in pieces, no
+more than the cap is kept, and what is said of the rest is its size: the
+length the answer states, or, when it states none, a count of the pieces
+that were read on and not kept, up to a second limit past which the size
+is only known to be no less. The pieces of one answer are waited for no
+longer than a time of their own, whatever comes of each in time.
 """
 
 from __future__ import annotations
 
+import json
 import posixpath
 import re
 import ssl
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from types import TracebackType
@@ -97,6 +108,16 @@ OWNER_RE = re.compile(r"[0-9]+")
 MODE_RE = re.compile(r"[0-7]{4}")
 # The largest user or group ID; the number above it means "leave as it is" to chown.
 MAX_ID = 2**32 - 2
+# The bytes of one piece of an answer that is read with a cap.
+PIECE = 65536
+# A capped read asks for the bytes as they are: a length stated for an encoded answer
+# would not be the content's.
+IDENTITY = {"Accept-Encoding": "identity"}
+LENGTH_RE = re.compile(r"[0-9]{1,18}")
+# The seconds within which what is kept of one capped answer must have come.
+FETCH_TIMEOUT = 60.0
+# The errors of a request that was never sent: no connection was made for it.
+NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)
 
 
 class IncusError(Exception):
@@ -162,6 +183,14 @@ class OutputLost(IncusError):
         """Keep the message, the status of the first failure and the exit status."""
         super().__init__(message, status)
         self.exit_code = exit_code
+
+
+class Unsettled(IncusError):
+    """A command was asked for, and it is not known whether it runs or how it ended.
+
+    No answer came to the request to run it though the request may have
+    been sent, or the wait for its end broke. Incus may go on with it.
+    """
 
 
 class OperationTimeout(IncusError):
@@ -315,6 +344,41 @@ class Result:
 
 
 @dataclass(frozen=True)
+class Output:
+    """One stream of a command's output, as far as it was kept.
+
+    Attributes:
+        kept: Its first bytes, no more than the caller's cap.
+        size: How many bytes it has; no fewer when AT_LEAST.
+        at_least: Whether SIZE is only a lower bound: the record's
+            length was not stated, and the count stopped at its limit.
+    """
+
+    kept: bytes
+    size: int
+    at_least: bool = False
+
+
+@dataclass(frozen=True)
+class Capped:
+    """How a command ended, with no more of its output than a cap.
+
+    Attributes:
+        exit_code: Its exit status.
+        stdout: What it wrote to its standard output.
+        stderr: What it wrote to its standard error.
+        seconds: The time from the request to run it to the end of the
+            wait for it, by the client's clock: no less than the command
+            took. Fetching the output is not in it.
+    """
+
+    exit_code: int
+    stdout: Output
+    stderr: Output
+    seconds: float
+
+
+@dataclass(frozen=True)
 class File:
     """A file's content and what Incus says of it.
 
@@ -390,6 +454,58 @@ def checked_id(value: int, what: str) -> int:
     if type(value) is not int or not 0 <= value <= MAX_ID:
         raise ValueError(f"not a {what} ID: {value!r}")
     return value
+
+
+def checked_caps(keep: int, count: int) -> tuple[int, int]:
+    """KEEP and COUNT, when they are the two limits of a capped read.
+
+    Raises:
+        ValueError: One is no whole number (a boolean is none here), KEEP
+            is below 1, or COUNT is below KEEP: a size is never counted
+            to less than is kept.
+    """
+    if type(keep) is not int or type(count) is not int or not 1 <= keep <= count:
+        raise ValueError(f"not the limits of a capped read: {keep!r}, {count!r}")
+    return keep, count
+
+
+def _stated(headers: httpx.Headers) -> int | None:
+    """The length an answer states for its content, or None when it states none."""
+    length = headers.get("Content-Length", "")
+    return int(length) if LENGTH_RE.fullmatch(length) else None
+
+
+def _pieces(
+    response: httpx.Response, keep: int, enough: int, late: Callable[[], bool]
+) -> tuple[bytes, int, bool]:
+    """Read an answer piece by piece until ENOUGH bytes were seen, it ends, or it is LATE.
+
+    Returns:
+        Its first KEEP bytes at most, how many bytes were seen, and
+        whether the reading stopped because it was late.
+    """
+    kept = bytearray()
+    seen = 0
+    for piece in response.iter_bytes(PIECE):
+        kept += piece[: keep - len(kept)]
+        seen += len(piece)
+        if seen >= enough:
+            break
+        if late():
+            return bytes(kept), seen, True
+    return bytes(kept), seen, False
+
+
+def _refusal(method: str, path: str, status: int, body: bytes) -> IncusError:
+    """The exception of an answer that is a refusal, from its status and its body."""
+    try:
+        refusal = json.loads(body)
+    except (ValueError, RecursionError):
+        # No JSON, or nested deeper than can be read: a refusal without a text.
+        refusal = None
+    reason = str(refusal.get("error") or "") if isinstance(refusal, dict) else ""
+    kind = {403: Forbidden, 404: NotFound}.get(status, IncusError)
+    return kind(f"{method} {path}: {status} {reason}".rstrip(), status)
 
 
 def checked_path(path: str) -> str:
@@ -534,6 +650,7 @@ class Incus:
         certificate: Certificate | None = None,
         transport: httpx.BaseTransport | None = None,
         timeout: float = TIMEOUT,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         """Connect with a certificate, or through a transport that stands for Incus.
 
@@ -543,6 +660,8 @@ class Incus:
             certificate: The client certificate and the pinned server certificate.
             transport: Instead of a certificate: what answers the requests (a test's Incus).
             timeout: The seconds to wait for an answer.
+            clock: A clock that never goes back, in seconds: how long the
+                wait for a command took is read from it.
 
         Raises:
             ValueError: Both or neither of CERTIFICATE and TRANSPORT are given,
@@ -555,6 +674,7 @@ class Incus:
             raise ValueError("Incus is reached over https, where its certificate is checked")
         self.project = project
         self._timeout = timeout
+        self._clock = clock
         self._http = httpx.Client(
             base_url=url,
             verify=certificate.context() if certificate else True,
@@ -621,15 +741,64 @@ class Incus:
             raise Unreachable(f"{method} {path}: {type(exc).__name__}") from exc
         if response.is_success:
             return response
+        raise _refusal(method, path, response.status_code, response.content)
+
+    def _capped(
+        self, path: str, keep: int, count: int, params: Mapping[str, str] | None = None
+    ) -> tuple[httpx.Headers, Output]:
+        """GET PATH and keep no more than KEEP bytes of what it answers.
+
+        The size is the length the answer states; then nothing is read
+        beyond what is kept. When it states none, the answer is read on
+        in pieces that are not kept, and counted: up to COUNT bytes,
+        past which the size is at least COUNT. Of a refusal one piece is
+        read, and of an encoded one nothing.
+
+        What is kept must have come within :data:`FETCH_TIMEOUT`
+        seconds. A count that is still going on then stops, and the
+        size is at least what was counted.
+
+        Raises:
+            IncusError: A refusal; an answer in an encoding (its length
+                would not be its content's); an answer that ends before
+                the length it states, or of which what is kept did not
+                come in time. :class:`Unreachable` when the answer stops
+                coming.
+        """
+        query = {**(params or {}), "project": self.project}
+        until = self._clock() + FETCH_TIMEOUT
+        slow = False
+
+        def late() -> bool:
+            return self._clock() >= until
+
         try:
-            refusal = response.json()
-        except ValueError:
-            refusal = None
-        reason = str(refusal.get("error") or "") if isinstance(refusal, dict) else ""
-        kind = {403: Forbidden, 404: NotFound}.get(response.status_code, IncusError)
-        raise kind(
-            f"{method} {path}: {response.status_code} {reason}".rstrip(), response.status_code
-        )
+            with self._http.stream("GET", path, params=query, headers=IDENTITY) as response:
+                status, headers = response.status_code, response.headers
+                encoded = headers.get("Content-Encoding", "identity").lower() != "identity"
+                stated = _stated(headers)
+                if encoded:
+                    # Never decoded: a small answer can unfold into any size.
+                    kept, seen = b"", 0
+                elif not response.is_success:
+                    kept, seen, _ = _pieces(response, PIECE, PIECE, late)
+                elif stated is not None:
+                    kept, seen, slow = _pieces(response, keep, min(stated, keep), late)
+                else:
+                    kept, seen, slow = _pieces(response, keep, count + 1, late)
+        except httpx.HTTPError as exc:
+            raise Unreachable(f"GET {path}: {type(exc).__name__}") from exc
+        if not httpx.codes.is_success(status):
+            raise _refusal("GET", path, status, kept)
+        if encoded:
+            raise IncusError(f"GET {path}: an answer in an encoding that was not asked for", status)
+        if slow and seen < keep:
+            raise IncusError(f"GET {path}: an answer that did not come in time", status)
+        if stated is None:
+            return headers, Output(kept, min(seen, count), at_least=slow or seen > count)
+        if seen < min(stated, keep):
+            raise IncusError(f"GET {path}: an answer that ends before the length it states", status)
+        return headers, Output(kept[:stated], stated)
 
     def _metadata(self, response: httpx.Response, kind: type) -> Any:
         """An answer's metadata, of the KIND its call gives it.
@@ -874,6 +1043,71 @@ class Incus:
             IncusError: The operation's record is not a command's, or no
                 answer came (:class:`Unreachable`); records may stay then.
         """
+        asked = self._asked(name, argv, environment, cwd, user, group, wait)
+        code, logs, _ = self._command(name, *asked)
+        out, err = self._outputs(logs, code, lambda log: self._call("GET", log).content)
+        return Result(code, out, err)
+
+    def exec_capped(
+        self,
+        name: str,
+        argv: Sequence[str],
+        *,
+        keep: int,
+        count: int,
+        environment: Mapping[str, str] | None = None,
+        cwd: str | None = None,
+        user: int = 0,
+        group: int = 0,
+        wait: int = EXEC_TIMEOUT,
+    ) -> Capped:
+        """Run a command as :meth:`exec` does, and keep no more than a cap of each output.
+
+        Args:
+            name: The instance.
+            argv: The program and its arguments; no shell reads them.
+            keep: The most bytes that are kept of each stream.
+            count: How far a stream whose record states no length is
+                read on, unkept, to count it; never less than KEEP.
+            environment: Variables to add to the command's environment.
+            cwd: The directory to run it in.
+            user: The user ID to run it as.
+            group: The group ID to run it as.
+            wait: The seconds to wait for its end.
+
+        Returns:
+            Its exit status, each output as far as it was kept with its
+            size, and the seconds the wait for it took.
+
+        Raises:
+            ValueError: KEEP and COUNT are not two such limits; else as
+                for :meth:`exec`. No request is sent.
+            OutputLost: As for :meth:`exec`; also a record whose answer
+                ends before the length it states, comes encoded, or
+                does not come in time.
+            Unsettled: No answer came to the request to run it, though
+                it may have been sent, or the wait for its end broke:
+                the command may run. :class:`Unreachable` here says
+                that the request was never sent.
+            IncusError: As for :meth:`exec`.
+        """
+        limits = checked_caps(keep, count)
+        asked = self._asked(name, argv, environment, cwd, user, group, wait)
+        code, logs, seconds = self._command(name, *asked, settled=True)
+        out, err = self._outputs(logs, code, lambda log: self._capped(log, *limits)[1])
+        return Capped(code, out, err, seconds)
+
+    @staticmethod
+    def _asked(
+        name: str,
+        argv: Sequence[str],
+        environment: Mapping[str, str] | None,
+        cwd: str | None,
+        user: int,
+        group: int,
+        wait: int,
+    ) -> tuple[str, dict[str, Any], int]:
+        """A command's address, its request and its wait, each checked before anything is sent."""
         body: dict[str, Any] = {
             "command": checked_argv(argv),
             "environment": checked_environment(environment),
@@ -885,9 +1119,24 @@ class Incus:
         }
         if cwd is not None:
             body["cwd"] = checked_path(cwd)
-        path = f"/1.0/instances/{checked_name(name)}/exec"
-        seconds = checked_wait(wait)
-        announced = self._call("POST", path, json=body)
+        return f"/1.0/instances/{checked_name(name)}/exec", body, checked_wait(wait)
+
+    def _command(
+        self, name: str, path: str, body: Mapping[str, Any], seconds: int, *, settled: bool = False
+    ) -> tuple[int, dict[str, str], float]:
+        """Run a command and wait for its end: its status, its two records, the wait's seconds.
+
+        With SETTLED, an error after which the command may run is
+        :class:`Unsettled`, so that its caller can tell it from one
+        after which nothing runs.
+        """
+        began = self._clock()
+        try:
+            announced = self._call("POST", path, json=body)
+        except Unreachable as silent:
+            if not settled or isinstance(silent.__cause__, NOT_SENT):
+                raise
+            raise Unsettled(str(silent)) from silent
         try:
             ended: Mapping[str, Any] = self._done(announced, seconds)
         except OperationFailed as failed:
@@ -897,16 +1146,29 @@ class Incus:
                 self._remove(self._logs(name, failed.operation))
                 raise
             ended = failed.operation
+        except OperationTimeout:
+            raise
+        except IncusError as broken:
+            if not settled:
+                raise
+            raise Unsettled(str(broken), broken.status) from broken
+        took = self._clock() - began
         code = _exit_status(ended)
         logs = self._logs(name, ended)
         metadata = ended.get("metadata")
         if code is None or not isinstance(metadata, dict) or metadata.get("output") != logs:
             raise IncusError("a command's operation without its exit status and output records")
-        fetched: list[bytes] = []
+        return code, logs, took
+
+    def _outputs[T](
+        self, logs: Mapping[str, str], code: int, fetch: Callable[[str], T]
+    ) -> tuple[T, T]:
+        """Fetch a command's two records with FETCH and remove them, whatever became of either."""
+        fetched: list[T] = []
         failures: list[IncusError] = []
         for log in logs.values():
             try:
-                fetched.append(self._call("GET", log).content)
+                fetched.append(fetch(log))
             except IncusError as exc:
                 failures.append(exc)
         failures += self._remove(logs)
@@ -915,7 +1177,7 @@ class Incus:
             raise OutputLost(
                 f"{lost} (the command ended with {code})", failures[0].status, code
             ) from failures[0]
-        return Result(code, fetched[0], fetched[1])
+        return fetched[0], fetched[1]
 
     @staticmethod
     def _logs(name: str, operation: Mapping[str, Any]) -> dict[str, str]:
@@ -935,35 +1197,53 @@ class Incus:
                 failures.append(exc)
         return failures
 
+    @staticmethod
+    def _of_kind(path: str, headers: httpx.Headers, kind: str) -> None:
+        found = headers.get("X-Incus-type", "")
+        if found != kind:
+            raise WrongKind(f"{path}: a {found or 'thing of no type'}, not a {kind}", found)
+
     def _file(self, name: str, path: str, kind: str) -> httpx.Response:
         query = {"path": checked_path(path)}
         response = self._call("GET", f"/1.0/instances/{checked_name(name)}/files", params=query)
-        found = response.headers.get("X-Incus-type", "")
-        if found != kind:
-            raise WrongKind(f"{path}: a {found or 'thing of no type'}, not a {kind}", found)
+        self._of_kind(path, response.headers, kind)
         return response
 
-    def read_file(self, name: str, path: str) -> File:
+    def read_file(self, name: str, path: str, *, most: int | None = None) -> File:
         """A file's content, owner and mode.
 
         To Incus a file is whatever is no directory and no symbolic link: a
         device or a pipe too, whose read may never end. Which paths are
-        read is the caller's to decide.
+        read is the caller's to decide; with MOST, how much of one is.
+
+        Args:
+            name: The instance.
+            path: The file's absolute path.
+            most: The most bytes of the content that are read and
+                returned; all of it when None. A caller that must know
+                whether a file is larger than its cap asks for the cap
+                and one byte.
 
         Raises:
-            ValueError: The name or PATH is not one; no request is sent.
+            ValueError: The name, PATH or MOST is not one; no request is sent.
             NotFound: The instance has no such file.
             WrongKind: PATH names a directory or a symbolic link (the last
                 part of a path is not followed).
             IncusError: The answer lacks the file's owner or mode.
         """
-        response = self._file(name, path, "file")
-        uid, gid, mode = (
-            response.headers.get(f"X-Incus-{key}", "") for key in ("uid", "gid", "mode")
-        )
+        if most is None:
+            response = self._file(name, path, "file")
+            headers, content = response.headers, response.content
+        else:
+            limits = checked_caps(most, most)
+            files = f"/1.0/instances/{checked_name(name)}/files"
+            headers, output = self._capped(files, *limits, params={"path": checked_path(path)})
+            self._of_kind(path, headers, "file")
+            content = output.kept
+        uid, gid, mode = (headers.get(f"X-Incus-{key}", "") for key in ("uid", "gid", "mode"))
         if not (OWNER_RE.fullmatch(uid) and OWNER_RE.fullmatch(gid) and MODE_RE.fullmatch(mode)):
             raise IncusError(f"{path}: a file without its owner and mode")
-        return File(response.content, int(uid), int(gid), int(mode, 8) & MODE_MASK)
+        return File(content, int(uid), int(gid), int(mode, 8) & MODE_MASK)
 
     def list_directory(self, name: str, path: str) -> tuple[str, ...]:
         """The names in a directory.

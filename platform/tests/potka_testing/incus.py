@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -82,9 +83,15 @@ class Script:
         """The JSON body of a request (the last by default)."""
         return json.loads(self.requests[index].content)
 
-    def client(self, project: str = PROJECT) -> Incus:
-        """A client whose requests this script answers, each compared with the extract."""
-        return Incus(URL, project, transport=checked(httpx.MockTransport(self)))
+    def client(self, project: str = PROJECT, clock: Callable[[], float] | None = None) -> Incus:
+        """A client whose requests this script answers, each compared with the extract.
+
+        With CLOCK, the client reads its time from it.
+        """
+        transport = checked(httpx.MockTransport(self))
+        if clock is None:
+            return Incus(URL, project, transport=transport)
+        return Incus(URL, project, transport=transport, clock=clock)
 
     def bare(self, project: str = PROJECT) -> Incus:
         """A client without the comparison, for an answer that is none of Incus's."""

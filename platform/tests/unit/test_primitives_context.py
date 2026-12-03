@@ -382,6 +382,8 @@ def test_every_kind_of_the_client_s_errors_has_a_reason() -> None:
         incus.OperationFailed("x", {}): "operation_failed",
         incus.OutputLost("x", 500, 0): "output_lost",
         incus.IncusError("x", 500): "incus_error",
+        # Only a capped command ends so, and nothing here runs one.
+        incus.Unsettled("x"): "incus_error",
         ValueError("x"): "not_sent",
         TypeError("x"): "not_sent",
     }

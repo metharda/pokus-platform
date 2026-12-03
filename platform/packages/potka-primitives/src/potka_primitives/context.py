@@ -5,9 +5,10 @@ of them. Everything goes through the Incus client: a command as a list of
 arguments, the file calls, an instance's record and state. Nothing here
 creates, starts, stops or deletes an instance.
 
-Every command runs with the same environment, set here: the command path
-(`PATH`) and the locale ``C``, so that neither a profile's settings nor a
-target's locale decides which program runs or how its errors read.
+Every command runs with the same environment, the client's own
+(`potka_incus.environment`): the command path (`PATH`) and the locale
+``C``, so that neither a profile's settings nor a target's locale decides
+which program runs or how its errors read.
 
 No error of the client leaves a `Node`. The client's messages name the
 instance and the path asked for; here each becomes an error of the library
@@ -22,12 +23,11 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from potka_incus import client as incus
+from potka_incus.environment import ENVIRONMENT as ENVIRONMENT
+from potka_incus.environment import PATH as PATH
 
 from potka_primitives.errors import Refusal, TargetFailure, UnknownNode
 
-# The directories a command's program is looked for in, in order: Incus's own default.
-PATH: Final = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
-ENVIRONMENT: Final[Mapping[str, str]] = {"PATH": ":".join(PATH), "LC_ALL": "C"}
 # The seconds a command may take unless its caller says otherwise.
 WAIT: Final = 60
 # The statuses with which Incus ends a program that is not there or cannot be run.
