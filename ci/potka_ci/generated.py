@@ -120,7 +120,11 @@ def tool_files(root: Path) -> dict[Path, str]:
 
     Returns:
         Each file's path (relative to the repository) and its text: the
-        three JSON files in the form of the schemas, and the page.
+        two files of the policy engine in the form of the schemas, the
+        tools as a model is given them with their keys in the order the
+        compiler gives, which is the order a model is sent them (so that
+        the committed file shows where each property stands), and the
+        page.
 
     Raises:
         ValueError: The registry cannot be loaded (potka-tools'
@@ -131,7 +135,8 @@ def tool_files(root: Path) -> dict[Path, str]:
 
     registry = load_registry(root / REGISTRY)
     return {
-        MODEL_TOOLS: _json(compiled.model_tools(registry)),
+        MODEL_TOOLS: json.dumps(compiled.model_tools(registry), indent=2, ensure_ascii=False)
+        + "\n",
         POLICY_TOOLS: _json(compiled.policy_tools(registry)),
         POLICY_REGISTRY: _json(compiled.policy_registry(registry)),
         TOOLS_PAGE: compiled.documentation(registry),

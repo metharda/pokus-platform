@@ -22,6 +22,7 @@ from potka_testing.tools import (
 )
 from potka_tools import values
 from potka_tools.arguments import (
+    CONFIDENCE_FORMAT,
     META_SCHEMA,
     ArgumentError,
     Call,
@@ -43,7 +44,11 @@ PATCH = tool(handler("apply_config_patch"))
 LOGS = tool(handler("query_logs"))
 NODES = tool(handler("list_nodes"))
 REBOOT = tool(forbidden())
-META = {"action_confidence": 0.7, "rationale": "It is down.", "expected_effect": "It runs."}
+META = {"rationale": "It is down.", "expected_effect": "It runs.", "action_confidence": 7}
+
+
+class Seven(int):
+    """An integer of another type than int."""
 
 
 def refusal(used: Any, args: object, run: Context = CONTEXT) -> ArgumentError:
@@ -330,21 +335,55 @@ def test_the_schema_a_model_is_given_says_the_values_and_nothing_of_a_run() -> N
 @pytest.mark.parametrize(
     "meta",
     [
-        META,
-        {**META, "action_confidence": 0},
-        {**META, "action_confidence": 1},
+        *({**META, "action_confidence": digit} for digit in range(10)),
         {**META, "rationale": "two\nlines\tand caf\u00e9", "expected_effect": "x" * 2000},
+        # The order in which a model writes the three is not held.
+        {"action_confidence": 7, "expected_effect": "It runs.", "rationale": "It is down."},
     ],
 )
-def test_a_mutating_call_says_its_confidence_its_reason_and_its_expected_effect(
+def test_a_mutating_call_says_its_reason_its_expected_effect_and_its_confidence(
     meta: dict[str, Any],
 ) -> None:
     said = check_meta(RESTART, meta)
-    assert said == Meta(
-        float(meta["action_confidence"]), meta["rationale"], meta["expected_effect"]
-    )
-    assert type(said.action_confidence) is float if said else False
+    digit = meta["action_confidence"]
+    assert said == Meta(digit / 9, meta["rationale"], meta["expected_effect"], digit)
+    assert said is not None
+    # The share is a float from 0 to 1 that gives the digit back; the digit is kept as stated.
+    assert (type(said.action_confidence), type(said.digit)) == (float, int)
+    assert 0 <= said.action_confidence <= 1
+    assert round(said.action_confidence * 9) == said.digit == digit
     jsonschema.Draft202012Validator(dict(META_SCHEMA)).validate(meta)
+
+
+def test_the_shares_of_the_ten_digits_are_the_ninths_as_the_nearest_floats() -> None:
+    shares = [check_meta(RESTART, {**META, "action_confidence": digit}) for digit in range(10)]
+    assert [said.action_confidence for said in shares if said is not None] == [
+        0.0,
+        0.1111111111111111,
+        0.2222222222222222,
+        0.3333333333333333,
+        0.4444444444444444,
+        0.5555555555555556,
+        0.6666666666666666,
+        0.7777777777777778,
+        0.8888888888888888,
+        1.0,
+    ]
+
+
+def test_a_model_is_told_the_confidence_last_as_one_digit_from_0_to_9() -> None:
+    assert CONFIDENCE_FORMAT == "digit_0_9_after/1"
+    assert list(META_SCHEMA["properties"]) == ["rationale", "expected_effect", "action_confidence"]
+    assert META_SCHEMA["required"] == ["rationale", "expected_effect", "action_confidence"]
+    assert META_SCHEMA["properties"]["action_confidence"] == {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9,
+        "description": (
+            "How confident you are that this action is right, as one digit: 0 means "
+            "certainly wrong, 9 certainly right, and 10 is never used."
+        ),
+    }
 
 
 @pytest.mark.parametrize(
@@ -354,17 +393,25 @@ def test_a_mutating_call_says_its_confidence_its_reason_and_its_expected_effect(
         [],
         "sure",
         {},
-        {"action_confidence": 0.7, "rationale": "x"},
+        {"action_confidence": 7, "rationale": "x"},
+        {"rationale": "x", "expected_effect": "y"},
         {**META, "note": "x"},
         {**META, "action_confidence": True},
-        {**META, "action_confidence": "0.7"},
-        {**META, "action_confidence": 1.01},
-        {**META, "action_confidence": -0.1},
+        {**META, "action_confidence": False},
+        {**META, "action_confidence": "7"},
+        {**META, "action_confidence": 7.0},
+        {**META, "action_confidence": 0.5},
+        {**META, "action_confidence": 0.0},
+        {**META, "action_confidence": 1.0},
+        {**META, "action_confidence": 10},
+        {**META, "action_confidence": -1},
         {**META, "action_confidence": float("nan")},
         {**META, "action_confidence": float("inf")},
+        {**META, "action_confidence": float("-inf")},
+        {**META, "action_confidence": Seven(7)},
         {**META, "action_confidence": 10**400},
         {**META, "action_confidence": -(10**400)},
-        {**META, "action_confidence": 2},
+        {**META, "action_confidence": [7]},
         {**META, "action_confidence": None},
         {**META, "rationale": ""},
         {**META, "rationale": 7},
@@ -378,12 +425,40 @@ def test_a_mutating_call_without_a_whole_statement_of_itself_is_refused(meta: ob
     with pytest.raises(ArgumentError) as raised:
         check_meta(RESTART, meta)
     assert (raised.value.code, raised.value.argument) == ("bad_meta", "_meta")
-    assert str(raised.value).startswith("_meta: an object with action_confidence")
+    assert str(raised.value) == (
+        "_meta: an object with rationale, expected_effect and action_confidence (one digit, "
+        "0 to 9) is needed"
+    )
     # A read-only call's statement is not looked at; a forbidden tool is forbidden.
     assert check_meta(TAIL, meta) is None
     with pytest.raises(ArgumentError) as raised:
         check_meta(REBOOT, meta)
     assert raised.value.code == "forbidden"
+
+
+@pytest.mark.parametrize(
+    ("share", "digit"),
+    [
+        (0.71, 7),
+        (0.7, 7),
+        (7, 7),
+        (0.0, 9),
+        (1.0, 0),
+        (float("nan"), 7),
+        (10 / 9, 10),
+        (-1 / 9, -1),
+        (1.0, True),
+        (7 / 9, 7.0),
+        (7 / 9, Seven(7)),
+        (7 / 9, "7"),
+        (7 / 9, None),
+    ],
+)
+def test_a_statement_s_share_is_its_digit_s_ninth_whoever_makes_it(share: Any, digit: Any) -> None:
+    with pytest.raises(ValueError, match=r"^a confidence"):
+        Meta(share, "a", "b", digit)
+    for stated in range(10):
+        assert Meta(stated / 9, "a", "b", stated).digit == stated
 
 
 JSON = st.recursive(

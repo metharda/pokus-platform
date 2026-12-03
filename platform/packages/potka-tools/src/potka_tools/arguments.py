@@ -34,7 +34,6 @@ tells a model nothing that a successful call would not.
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -83,15 +82,15 @@ _SAID: Final[Mapping[ErrorCode, str]] = {
 }
 META: Final = "_meta"
 META_TEXT_MAX: Final = 2000
+# The form in which a model states a confidence, and where: one digit from 0 to 9, after
+# what it judges. The schemas below and the compiled tools are of this form.
+CONFIDENCE_FORMAT: Final = "digit_0_9_after/1"
+CONFIDENCE_MAX: Final = 9
+# The order of the properties and of ``required`` is part of what a model is told: the
+# confidence comes last, after the reasons it rests on.
 META_SCHEMA: Final[Mapping[str, Any]] = {
     "type": "object",
     "properties": {
-        "action_confidence": {
-            "type": "number",
-            "minimum": 0,
-            "maximum": 1,
-            "description": "How confident you are that this action is right, from 0 to 1.",
-        },
         "rationale": {
             "type": "string",
             "minLength": 1,
@@ -104,8 +103,17 @@ META_SCHEMA: Final[Mapping[str, Any]] = {
             "maxLength": META_TEXT_MAX,
             "description": "What you expect the action to change.",
         },
+        "action_confidence": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": CONFIDENCE_MAX,
+            "description": (
+                "How confident you are that this action is right, as one digit: 0 means "
+                "certainly wrong, 9 certainly right, and 10 is never used."
+            ),
+        },
     },
-    "required": ["action_confidence", "rationale", "expected_effect"],
+    "required": ["rationale", "expected_effect", "action_confidence"],
     "additionalProperties": False,
 }
 """What a mutating call says of itself; the model writes it among the call's arguments."""
@@ -161,14 +169,29 @@ class Meta:
     """What a mutating call says of itself.
 
     Attributes:
-        action_confidence: The model's confidence in the action, 0 to 1.
+        action_confidence: The model's confidence in the action as a share,
+            0 to 1: the digit it stated, divided by 9.
         rationale: Why the action is taken.
         expected_effect: What the action is expected to change.
+        digit: The confidence as the model stated it, 0 to 9.
+
+    Raises:
+        ValueError: The digit is no integer from 0 to 9, or the share is
+            not the digit's ninth.
     """
 
     action_confidence: float
     rationale: str
     expected_effect: str
+    digit: int
+
+    def __post_init__(self) -> None:
+        """Refuse a statement whose share and digit do not agree."""
+        digit = self.digit
+        if type(digit) is not int or not 0 <= digit <= CONFIDENCE_MAX:
+            raise ValueError("a confidence is stated as one digit, 0 to 9")
+        if self.action_confidence != digit / CONFIDENCE_MAX:
+            raise ValueError("a confidence's share is its digit's ninth")
 
 
 def _property(arg: Arg) -> dict[str, Any]:
@@ -349,9 +372,11 @@ def check_meta(tool: Tool, meta: object) -> Meta | None:
 
     Raises:
         ArgumentError: The tool is forbidden; or it is mutating and META is
-            not an object with exactly a confidence from 0 to 1 (a number,
-            no boolean), a rationale and an expected effect, each a text
-            of at most :data:`META_TEXT_MAX` characters.
+            not an object with exactly a rationale and an expected effect,
+            each a text of at most :data:`META_TEXT_MAX` characters, and a
+            confidence that is an integer from 0 to 9. A boolean, a text
+            and a float are no integer, 7.0 and 0.5 alike, though a JSON
+            Schema takes 7.0 for one: a confidence is never rounded.
     """
     if tool.risk == FORBIDDEN:
         raise ArgumentError("forbidden", None, f"the tool {tool.name} is forbidden")
@@ -360,18 +385,19 @@ def check_meta(tool: Tool, meta: object) -> Meta | None:
     wrong = ArgumentError(
         "bad_meta",
         META,
-        "an object with action_confidence (0 to 1), rationale and expected_effect is needed",
+        "an object with rationale, expected_effect and action_confidence (one digit, 0 to 9) "
+        "is needed",
     )
     if not isinstance(meta, dict) or set(meta) != set(META_SCHEMA["required"]):
         raise wrong
-    confidence = meta["action_confidence"]
-    # The bounds first: an integer too large for a float is out of them, and is never
-    # made a float.
-    if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+    digit = meta["action_confidence"]
+    # The type itself, not what it could be read as: True is an int to isinstance, and 7.0
+    # equals 7.
+    if type(digit) is not int or not 0 <= digit <= CONFIDENCE_MAX:
         raise wrong
     texts = (meta["rationale"], meta["expected_effect"])
-    if not math.isfinite(confidence) or not all(
+    if not all(
         isinstance(text, str) and len(text) <= META_TEXT_MAX and is_text(text) for text in texts
     ):
         raise wrong
-    return Meta(float(confidence), texts[0], texts[1])
+    return Meta(digit / CONFIDENCE_MAX, texts[0], texts[1], digit)

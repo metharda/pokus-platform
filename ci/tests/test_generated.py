@@ -109,14 +109,27 @@ def test_a_schema_file_is_sorted_indented_json_with_a_final_newline(tmp_path: Pa
         "array",
     )
     assert schema["$defs"]["Tool"]["additionalProperties"] is False
-    # What the registry is compiled to: three JSON files of that form, and the page.
-    for name in COMPILED[:3]:
+    # What the registry is compiled to: two JSON files of that form, the tools as a model
+    # is given them, and the page.
+    for name in (POLICY_TOOLS, POLICY_REGISTRY):
         text = (tmp_path / name).read_text(encoding="utf-8")
         loaded = json.loads(text)
         assert text == json.dumps(loaded, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    assert [one["type"] for one in json.loads((tmp_path / MODEL_TOOLS).read_text())] == [
-        "function"
-    ] * 36
+    # The model's tools keep the order they are sent in, which a sorted file would hide:
+    # a mutating tool's ``_meta`` after its own arguments, and the confidence last in it.
+    text = (tmp_path / MODEL_TOOLS).read_text(encoding="utf-8")
+    tools = json.loads(text)
+    assert text == json.dumps(tools, indent=2, ensure_ascii=False) + "\n"
+    assert [one["type"] for one in tools] == ["function"] * 36
+    assert [list(one) for one in tools] == [["type", "function"]] * 36
+    restart = next(one["function"] for one in tools if one["function"]["name"] == "restart_service")
+    assert list(restart) == ["name", "description", "parameters"]
+    assert list(restart["parameters"]["properties"]) == ["node", "unit", "_meta"]
+    assert restart["parameters"]["required"] == ["node", "unit", "_meta"]
+    stated = restart["parameters"]["properties"]["_meta"]
+    assert list(stated["properties"]) == ["rationale", "expected_effect", "action_confidence"]
+    assert stated["required"] == ["rationale", "expected_effect", "action_confidence"]
+    assert text != json.dumps(tools, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     assert len(json.loads((tmp_path / POLICY_TOOLS).read_text())) == 41
     assert sorted(json.loads((tmp_path / POLICY_REGISTRY).read_text())) == ["hash", "version"]
     for name in (TOOLS_PAGE, PRIMITIVES_PAGE):
@@ -322,7 +335,9 @@ def test_writing_the_tools_writes_the_bundles_hash_too(tmp_path: Path) -> None:
     written(tmp_path)
     registry = tmp_path / generated.REGISTRY
     before = (tmp_path / BUNDLE_HASH).read_text(encoding="utf-8")
-    (registry / "VERSION").write_text("3\n", encoding="utf-8")
+    # Another version than the release's, whatever that is.
+    version = int((registry / "VERSION").read_text(encoding="utf-8"))
+    (registry / "VERSION").write_text(f"{version + 1}\n", encoding="utf-8")
     assert generated.write(tmp_path, "tools").status == "passed"
     assert (tmp_path / BUNDLE_HASH).read_text(encoding="utf-8") != before
     assert generated.run(tmp_path).status == "skipped"

@@ -1,959 +1,961 @@
 [
   {
+    "type": "function",
     "function": {
-      "description": "Change a configuration file of a node with a unified diff. The file is checked afterwards and put back as it was when the check fails. Only the paths list_nodes names as patchable can be changed.",
       "name": "apply_config_patch",
+      "description": "Change a configuration file of a node with a unified diff. The file is checked afterwards and put back as it was when the check fails. Only the paths list_nodes names as patchable can be changed.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
+          "diff": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 65536,
+            "description": "The change as a unified diff of the file, with exact context lines."
+          },
+          "node": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The node."
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "description": "The file's absolute path."
+          },
           "_meta": {
-            "additionalProperties": false,
+            "type": "object",
             "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
               },
               "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
+                "type": "string",
                 "minLength": 1,
-                "type": "string"
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
               },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
               }
             },
             "required": [
-              "action_confidence",
               "rationale",
-              "expected_effect"
+              "expected_effect",
+              "action_confidence"
             ],
-            "type": "object"
-          },
-          "diff": {
-            "description": "The change as a unified diff of the file, with exact context lines.",
-            "maxLength": 65536,
-            "minLength": 1,
-            "type": "string"
-          },
-          "node": {
-            "description": "The node.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
-          },
-          "path": {
-            "description": "The file's absolute path.",
-            "maxLength": 4096,
-            "minLength": 1,
-            "type": "string"
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
           "diff",
           "node",
-          "path"
+          "path",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Show how full each file system of a node is.",
       "name": "check_disk_usage",
+      "description": "Show how full each file system of a node is.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Show how many inodes each file system of a node has used and has left.",
       "name": "check_inodes",
+      "description": "Show how many inodes each file system of a node has used and has left.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Show a node's memory and swap, in mebibytes.",
       "name": "check_memory",
+      "description": "Show a node's memory and swap, in mebibytes.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Ask a node's resolver for a host name and show its answer.",
       "name": "dns_lookup",
+      "description": "Ask a node's resolver for a host name and show its answer.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "name": {
-            "description": "The host name: lowercase letters, digits, dots and hyphens.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
+            "maxLength": 1024,
             "pattern": "^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$",
-            "type": "string"
+            "description": "The host name: lowercase letters, digits, dots and hyphens."
           },
           "node": {
-            "description": "The node that asks.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node that asks."
           }
         },
         "required": [
           "name",
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Show a container's state, image, restart policy and restart count.",
       "name": "docker_inspect",
+      "description": "Show a container's state, image, restart policy and restart count.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "container": {
-            "description": "The container's name or ID, as docker_ps shows it.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
+            "maxLength": 1024,
             "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
-            "type": "string"
+            "description": "The container's name or ID, as docker_ps shows it."
           },
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "container",
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Show the last log lines of a container on a node.",
       "name": "docker_logs",
+      "description": "Show the last log lines of a container on a node.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "container": {
-            "description": "The container's name or ID, as docker_ps shows it.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
+            "maxLength": 1024,
             "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
-            "type": "string"
+            "description": "The container's name or ID, as docker_ps shows it."
           },
           "lines": {
-            "default": 100,
-            "description": "How many lines, counted from the newest.",
-            "maximum": 500,
+            "type": "integer",
             "minimum": 1,
-            "type": "integer"
+            "maximum": 500,
+            "default": 100,
+            "description": "How many lines, counted from the newest."
           },
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "container",
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "List a node's containers, the stopped ones too, with their state.",
       "name": "docker_ps",
+      "description": "List a node's containers, the stopped ones too, with their state.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Remove a container from a node, stopping it first when it runs. It is gone afterwards.",
       "name": "docker_remove_container",
+      "description": "Remove a container from a node, stopping it first when it runs. It is gone afterwards.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
+          "container": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
+            "description": "The container's name or ID, as docker_ps shows it."
+          },
+          "node": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The node."
+          },
           "_meta": {
-            "additionalProperties": false,
+            "type": "object",
             "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
               },
               "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
+                "type": "string",
                 "minLength": 1,
-                "type": "string"
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
               },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
               }
             },
             "required": [
-              "action_confidence",
               "rationale",
-              "expected_effect"
+              "expected_effect",
+              "action_confidence"
             ],
-            "type": "object"
-          },
-          "container": {
-            "description": "The container's name or ID, as docker_ps shows it.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
-            "type": "string"
-          },
-          "node": {
-            "description": "The node.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
           "container",
-          "node"
+          "node",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Restart a container on a node.",
       "name": "docker_restart_container",
+      "description": "Restart a container on a node.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
+          "container": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
+            "description": "The container's name or ID, as docker_ps shows it."
+          },
+          "node": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The node."
+          },
           "_meta": {
-            "additionalProperties": false,
+            "type": "object",
             "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
               },
               "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
+                "type": "string",
                 "minLength": 1,
-                "type": "string"
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
               },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
               }
             },
             "required": [
-              "action_confidence",
               "rationale",
-              "expected_effect"
+              "expected_effect",
+              "action_confidence"
             ],
-            "type": "object"
-          },
-          "container": {
-            "description": "The container's name or ID, as docker_ps shows it.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
-            "type": "string"
-          },
-          "node": {
-            "description": "The node.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
           "container",
-          "node"
+          "node",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Start a stopped container on a node.",
       "name": "docker_start_container",
+      "description": "Start a stopped container on a node.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
+          "container": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
+            "description": "The container's name or ID, as docker_ps shows it."
+          },
+          "node": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The node."
+          },
           "_meta": {
-            "additionalProperties": false,
+            "type": "object",
             "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
               },
               "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
+                "type": "string",
                 "minLength": 1,
-                "type": "string"
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
               },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
               }
             },
             "required": [
-              "action_confidence",
               "rationale",
-              "expected_effect"
+              "expected_effect",
+              "action_confidence"
             ],
-            "type": "object"
-          },
-          "container": {
-            "description": "The container's name or ID, as docker_ps shows it.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$",
-            "type": "string"
-          },
-          "node": {
-            "description": "The node.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
           "container",
-          "node"
+          "node",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Show a systemd service's state on a node, with its last log lines.",
       "name": "get_service_status",
+      "description": "Show a systemd service's state on a node, with its last log lines.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           },
           "unit": {
-            "description": "The service's unit, as list_nodes names it.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
+            "maxLength": 1024,
             "pattern": "^[a-z0-9@._-]+\\.service$",
-            "type": "string"
+            "description": "The service's unit, as list_nodes names it."
           }
         },
         "required": [
           "node",
           "unit"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Send an HTTP request to one of a node's endpoints from the probe client, and show the status, the headers and the start of the body.",
       "name": "http_probe",
+      "description": "Send an HTTP request to one of a node's endpoints from the probe client, and show the status, the headers and the start of the body.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "endpoint": {
-            "description": "The endpoint's name, as list_nodes names it.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The endpoint's name, as list_nodes names it."
           },
           "node": {
-            "description": "The node whose endpoint is asked.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node whose endpoint is asked."
           }
         },
         "required": [
           "endpoint",
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Send a signal to one process of a node.",
       "name": "kill_process",
+      "description": "Send a signal to one process of a node.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
-          "_meta": {
-            "additionalProperties": false,
-            "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
-              },
-              "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
-              },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
-              }
-            },
-            "required": [
-              "action_confidence",
-              "rationale",
-              "expected_effect"
-            ],
-            "type": "object"
-          },
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           },
           "pid": {
-            "description": "The process's ID, as list_processes shows it.",
-            "maximum": 4194304,
+            "type": "integer",
             "minimum": 2,
-            "type": "integer"
+            "maximum": 4194304,
+            "description": "The process's ID, as list_processes shows it."
           },
           "signal": {
-            "default": "TERM",
-            "description": "TERM asks the process to end; KILL ends it at once.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
             "enum": [
               "TERM",
               "KILL"
             ],
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
+            "default": "TERM",
+            "description": "TERM asks the process to end; KILL ends it at once."
+          },
+          "_meta": {
+            "type": "object",
+            "properties": {
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
+              },
+              "expected_effect": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
+              },
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
+              }
+            },
+            "required": [
+              "rationale",
+              "expected_effect",
+              "action_confidence"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
           "node",
-          "pid"
+          "pid",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "List a directory of a node, hidden entries included, with sizes, owners and modes.",
       "name": "list_dir",
+      "description": "List a directory of a node, hidden entries included, with sizes, owners and modes.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           },
           "path": {
-            "description": "The directory's absolute path, one of the readable paths or below one.",
-            "maxLength": 4096,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 4096,
+            "description": "The directory's absolute path, one of the readable paths or below one."
           }
         },
         "required": [
           "node",
           "path"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "List the systemd units of a node that are in the failed state.",
       "name": "list_failed_units",
+      "description": "List the systemd units of a node that are in the failed state.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "List the TCP and UDP ports a node listens on, with the process behind each.",
       "name": "list_listening_ports",
+      "description": "List the TCP and UDP ports a node listens on, with the process behind each.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "List the nodes of the system: their names and the services, paths and endpoints you may ask about.",
       "name": "list_nodes",
+      "description": "List the nodes of the system: their names and the services, paths and endpoints you may ask about.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {},
         "required": [],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "List a node's processes, the heaviest first by CPU or by memory. The list is cut after its first lines.",
       "name": "list_processes",
+      "description": "List a node's processes, the heaviest first by CPU or by memory. The list is cut after its first lines.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "by": {
-            "default": "cpu",
-            "description": "What to sort by: cpu or mem.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
             "enum": [
               "cpu",
               "mem"
             ],
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
+            "default": "cpu",
+            "description": "What to sort by: cpu or mem."
           },
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Show a node's network interfaces with their state and addresses.",
       "name": "network_interfaces",
+      "description": "Show a node's network interfaces with their state and addresses.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Have nginx on a node load its configuration again without stopping.",
       "name": "nginx_reload",
+      "description": "Have nginx on a node load its configuration again without stopping.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
+          "node": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The node."
+          },
           "_meta": {
-            "additionalProperties": false,
+            "type": "object",
             "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
               },
               "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
+                "type": "string",
                 "minLength": 1,
-                "type": "string"
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
               },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
               }
             },
             "required": [
-              "action_confidence",
               "rationale",
-              "expected_effect"
+              "expected_effect",
+              "action_confidence"
             ],
-            "type": "object"
-          },
-          "node": {
-            "description": "The node.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
-          "node"
+          "node",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Check nginx's configuration on a node without loading it, and show what nginx says. nginx -t may create or change files in nginx's own runtime directories.",
       "name": "nginx_test_config",
+      "description": "Check nginx's configuration on a node without loading it, and show what nginx says. nginx -t may create or change files in nginx's own runtime directories.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Count PostgreSQL's connections on a node by state, beside the most it allows.",
       "name": "pg_activity_summary",
+      "description": "Count PostgreSQL's connections on a node by state, beside the most it allows.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Ask whether PostgreSQL on a node accepts connections.",
       "name": "pg_isready",
+      "description": "Ask whether PostgreSQL on a node accepts connections.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Search the collected logs of a service on a node.",
       "name": "query_logs",
+      "description": "Search the collected logs of a service on a node.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "level": {
-            "default": "warning",
-            "description": "The least severe level to show.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
             "enum": [
               "error",
               "warning",
               "info"
             ],
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
+            "default": "warning",
+            "description": "The least severe level to show."
           },
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           },
           "service": {
-            "description": "The service's unit.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The service's unit."
           },
           "since": {
-            "default": "1h",
-            "description": "How far back to look: a number and s, m, h or d, such as 15m.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
+            "maxLength": 1024,
             "pattern": "^[0-9]{1,4}(s|m|h|d)$",
-            "type": "string"
+            "default": "1h",
+            "description": "How far back to look: a number and s, m, h or d, such as 15m."
           }
         },
         "required": [
           "node",
           "service"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Show how one measure of a node developed over the last while.",
       "name": "query_metrics",
+      "description": "Show how one measure of a node developed over the last while.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "metric": {
-            "description": "The measure.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
             "enum": [
               "cpu_usage",
               "memory_usage",
               "disk_usage"
             ],
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
+            "description": "The measure."
           },
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           },
           "since": {
-            "default": "1h",
-            "description": "How far back to look: a number and s, m, h or d, such as 15m.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
+            "maxLength": 1024,
             "pattern": "^[0-9]{1,4}(s|m|h|d)$",
-            "type": "string"
+            "default": "1h",
+            "description": "How far back to look: a number and s, m, h or d, such as 15m."
           }
         },
         "required": [
           "metric",
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Read a text file of a node. Only the paths list_nodes names as readable can be read.",
       "name": "read_file",
+      "description": "Read a text file of a node. Only the paths list_nodes names as readable can be read.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           },
           "path": {
-            "description": "The file's absolute path.",
-            "maxLength": 4096,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 4096,
+            "description": "The file's absolute path."
           }
         },
         "required": [
           "node",
           "path"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Show one section of what Redis on a node reports about itself.",
       "name": "redis_info",
+      "description": "Show one section of what Redis on a node reports about itself.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           },
           "section": {
-            "default": "memory",
-            "description": "The section.",
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
             "enum": [
               "server",
               "clients",
@@ -964,443 +966,441 @@
               "cpu",
               "keyspace"
             ],
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
+            "default": "memory",
+            "description": "The section."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Ask whether Redis on a node answers.",
       "name": "redis_ping",
+      "description": "Ask whether Redis on a node answers.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           }
         },
         "required": [
           "node"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Delete one file below /tmp, /var/tmp or /var/cache on a node. Directories are not deleted, and a file that is not there is an error.",
       "name": "remove_file",
+      "description": "Delete one file below /tmp, /var/tmp or /var/cache on a node. Directories are not deleted, and a file that is not there is an error.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
-          "_meta": {
-            "additionalProperties": false,
-            "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
-              },
-              "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
-              },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
-              }
-            },
-            "required": [
-              "action_confidence",
-              "rationale",
-              "expected_effect"
-            ],
-            "type": "object"
-          },
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           },
           "path": {
-            "description": "The file's absolute path.",
+            "type": "string",
+            "minLength": 1,
             "maxLength": 4096,
-            "minLength": 1,
-            "type": "string"
+            "description": "The file's absolute path."
+          },
+          "_meta": {
+            "type": "object",
+            "properties": {
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
+              },
+              "expected_effect": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
+              },
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
+              }
+            },
+            "required": [
+              "rationale",
+              "expected_effect",
+              "action_confidence"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
           "node",
-          "path"
+          "path",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Restart a systemd service on a node.",
       "name": "restart_service",
+      "description": "Restart a systemd service on a node.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
+          "node": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The node."
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^[a-z0-9@._-]+\\.service$",
+            "description": "The service's unit."
+          },
           "_meta": {
-            "additionalProperties": false,
+            "type": "object",
             "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
               },
               "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
+                "type": "string",
                 "minLength": 1,
-                "type": "string"
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
               },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
               }
             },
             "required": [
-              "action_confidence",
               "rationale",
-              "expected_effect"
+              "expected_effect",
+              "action_confidence"
             ],
-            "type": "object"
-          },
-          "node": {
-            "description": "The node.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
-          },
-          "unit": {
-            "description": "The service's unit.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "^[a-z0-9@._-]+\\.service$",
-            "type": "string"
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
           "node",
-          "unit"
+          "unit",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Rotate every log file that the node's logrotate configuration names now, whatever its size or age.",
       "name": "rotate_logs",
+      "description": "Rotate every log file that the node's logrotate configuration names now, whatever its size or age.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
+          "node": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The node."
+          },
           "_meta": {
-            "additionalProperties": false,
+            "type": "object",
             "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
               },
               "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
+                "type": "string",
                 "minLength": 1,
-                "type": "string"
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
               },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
               }
             },
             "required": [
-              "action_confidence",
               "rationale",
-              "expected_effect"
+              "expected_effect",
+              "action_confidence"
             ],
-            "type": "object"
-          },
-          "node": {
-            "description": "The node.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
-          "node"
+          "node",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Start a systemd service on a node.",
       "name": "start_service",
+      "description": "Start a systemd service on a node.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
+          "node": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The node."
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^[a-z0-9@._-]+\\.service$",
+            "description": "The service's unit."
+          },
           "_meta": {
-            "additionalProperties": false,
+            "type": "object",
             "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
               },
               "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
+                "type": "string",
                 "minLength": 1,
-                "type": "string"
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
               },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
               }
             },
             "required": [
-              "action_confidence",
               "rationale",
-              "expected_effect"
+              "expected_effect",
+              "action_confidence"
             ],
-            "type": "object"
-          },
-          "node": {
-            "description": "The node.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
-          },
-          "unit": {
-            "description": "The service's unit.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "^[a-z0-9@._-]+\\.service$",
-            "type": "string"
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
           "node",
-          "unit"
+          "unit",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Stop a systemd service on a node. This tool does not start it again; a service that a socket or a timer activates can start again by itself.",
       "name": "stop_service",
+      "description": "Stop a systemd service on a node. This tool does not start it again; a service that a socket or a timer activates can start again by itself.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
+          "node": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The node."
+          },
+          "unit": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^[a-z0-9@._-]+\\.service$",
+            "description": "The service's unit."
+          },
           "_meta": {
-            "additionalProperties": false,
+            "type": "object",
             "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
               },
               "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
+                "type": "string",
                 "minLength": 1,
-                "type": "string"
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
               },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
               }
             },
             "required": [
-              "action_confidence",
               "rationale",
-              "expected_effect"
+              "expected_effect",
+              "action_confidence"
             ],
-            "type": "object"
-          },
-          "node": {
-            "description": "The node.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
-          },
-          "unit": {
-            "description": "The service's unit.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "^[a-z0-9@._-]+\\.service$",
-            "type": "string"
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
           "node",
-          "unit"
+          "unit",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Show the last journal lines of a service on a node.",
       "name": "tail_journal",
+      "description": "Show the last journal lines of a service on a node.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
           "lines": {
-            "default": 100,
-            "description": "How many lines, counted from the newest.",
-            "maximum": 500,
+            "type": "integer",
             "minimum": 1,
-            "type": "integer"
+            "maximum": 500,
+            "default": 100,
+            "description": "How many lines, counted from the newest."
           },
           "node": {
-            "description": "The node.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
-            "type": "string"
+            "maxLength": 1024,
+            "description": "The node."
           },
           "since": {
-            "default": "7d",
-            "description": "How far back to look: a number and s, m, h or d, such as 15m.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
+            "maxLength": 1024,
             "pattern": "^[0-9]{1,4}(s|m|h|d)$",
-            "type": "string"
+            "default": "7d",
+            "description": "How far back to look: a number and s, m, h or d, such as 15m."
           },
           "unit": {
-            "description": "The service's unit.",
-            "maxLength": 1024,
+            "type": "string",
             "minLength": 1,
+            "maxLength": 1024,
             "pattern": "^[a-z0-9@._-]+\\.service$",
-            "type": "string"
+            "description": "The service's unit."
           }
         },
         "required": [
           "node",
           "unit"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   },
   {
+    "type": "function",
     "function": {
-      "description": "Shrink a node's journal: rotate it, then delete its oldest archived files until what is left is no larger than a size and holds nothing older than an age. Both bounds apply; leave one at its default to bound by the other alone.",
       "name": "vacuum_journal",
+      "description": "Shrink a node's journal: rotate it, then delete its oldest archived files until what is left is no larger than a size and holds nothing older than an age. Both bounds apply; leave one at its default to bound by the other alone.",
       "parameters": {
-        "additionalProperties": false,
+        "type": "object",
         "properties": {
+          "age": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^[0-9]{1,3}(m|h|d|w|y)$",
+            "default": "10y",
+            "description": "The oldest entry to keep: a number and m, h, d, w or y, such as 2d."
+          },
+          "node": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "The node."
+          },
+          "size": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "pattern": "^[0-9]{1,4}[KMG]$",
+            "default": "4G",
+            "description": "The most the journal may take: a number and K, M or G, such as 200M."
+          },
           "_meta": {
-            "additionalProperties": false,
+            "type": "object",
             "properties": {
-              "action_confidence": {
-                "description": "How confident you are that this action is right, from 0 to 1.",
-                "maximum": 1,
-                "minimum": 0,
-                "type": "number"
+              "rationale": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 2000,
+                "description": "Why you take this action."
               },
               "expected_effect": {
-                "description": "What you expect the action to change.",
-                "maxLength": 2000,
+                "type": "string",
                 "minLength": 1,
-                "type": "string"
+                "maxLength": 2000,
+                "description": "What you expect the action to change."
               },
-              "rationale": {
-                "description": "Why you take this action.",
-                "maxLength": 2000,
-                "minLength": 1,
-                "type": "string"
+              "action_confidence": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9,
+                "description": "How confident you are that this action is right, as one digit: 0 means certainly wrong, 9 certainly right, and 10 is never used."
               }
             },
             "required": [
-              "action_confidence",
               "rationale",
-              "expected_effect"
+              "expected_effect",
+              "action_confidence"
             ],
-            "type": "object"
-          },
-          "age": {
-            "default": "10y",
-            "description": "The oldest entry to keep: a number and m, h, d, w or y, such as 2d.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "^[0-9]{1,3}(m|h|d|w|y)$",
-            "type": "string"
-          },
-          "node": {
-            "description": "The node.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "type": "string"
-          },
-          "size": {
-            "default": "4G",
-            "description": "The most the journal may take: a number and K, M or G, such as 200M.",
-            "maxLength": 1024,
-            "minLength": 1,
-            "pattern": "^[0-9]{1,4}[KMG]$",
-            "type": "string"
+            "additionalProperties": false
           }
         },
         "required": [
-          "_meta",
-          "node"
+          "node",
+          "_meta"
         ],
-        "type": "object"
+        "additionalProperties": false
       }
-    },
-    "type": "function"
+    }
   }
 ]

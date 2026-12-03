@@ -40,7 +40,7 @@ BUDGETS = Budgets(max_mutating_calls=5, max_same_action_repeats=2)
 THRESHOLDS = Thresholds(min_action_confidence=0.6, min_diagnosis_confidence=0.5)
 COUNTERS = Counters(steps=7, mutating_calls=1, same_action_repeats=0)
 DIAGNOSIS = Diagnosis(present=True, label="service.stopped", confidence=0.82)
-META = {"action_confidence": 0.71, "rationale": "It is stopped.", "expected_effect": "It runs."}
+META = {"rationale": "It is stopped.", "expected_effect": "It runs.", "action_confidence": 7}
 DIFF = "--- a/default\n+++ b/default\n@@ -1 +1 @@\n-listen 81;\n+listen 80;\n"
 PATCH = {"node": "web", "path": "/etc/nginx/sites-available/default", "diff": DIFF}
 
@@ -87,7 +87,7 @@ def test_a_valid_mutating_call_is_asked_about_whole() -> None:
         },
         "call": {"valid": True, "error": None},
         "args": {"node": "web", "unit": "nginx.service"},
-        "meta": {"action_confidence": 0.71},
+        "meta": {"action_confidence": 7 / 9},
         "diagnosis": {"present": True, "label": "service.stopped", "confidence": 0.82},
         "counters": {"steps": 7, "mutating_calls": 1, "same_action_repeats": 0},
         "budgets": {"max_mutating_calls": 5, "max_same_action_repeats": 2},
@@ -246,7 +246,7 @@ def test_a_caller_or_a_mode_the_bundle_does_not_know_is_refused(caller: str, mod
             "known": False,
             "offered": False,
             "error": UNKNOWN_TOOL,
-            "meta": Meta(0.5, "a", "b"),
+            "meta": Meta(5 / 9, "a", "b", 5),
         },
     ],
     ids=["neither", "known-and-unknown", "offered-and-not", "a-statement-without-a-call"],
@@ -343,13 +343,13 @@ def test_what_is_said_of_a_tool_agrees_with_itself(judged: dict[str, Any]) -> No
 def test_a_mutating_call_says_how_sure_it_is_and_no_other_call_does() -> None:
     action = checked("restart_service", {"node": "web", "unit": "nginx.service"})
     read = checked("get_service_status", {"node": "web", "unit": "nginx.service"})
-    said = Meta(0.71, "It is stopped.", "It runs.")
+    said = Meta(7 / 9, "It is stopped.", "It runs.", 7)
     with pytest.raises(ValueError, match="a mutating call says how sure it is"):
         Judged(name="restart_service", known=True, offered=True, call=action)
     with pytest.raises(ValueError, match="a mutating call says how sure it is"):
         Judged(name="get_service_status", known=True, offered=True, call=read, meta=said)
     whole = Judged(name="restart_service", known=True, offered=True, call=action, meta=said)
-    assert asked(whole)["meta"] == {"action_confidence": 0.71}
+    assert asked(whole)["meta"] == {"action_confidence": 0.7777777777777778}
     assert (
         asked(Judged(name="get_service_status", known=True, offered=True, call=read))["meta"] == {}
     )
@@ -360,16 +360,13 @@ def test_a_mutating_call_says_how_sure_it_is_and_no_other_call_does() -> None:
 )
 def test_a_confidence_that_is_no_number_from_0_to_1_is_refused(confidence: Any) -> None:
     action = checked("restart_service", {"node": "web", "unit": "nginx.service"})
+    # No check of a call gives such a statement; one made by hand is refused all the same.
+    made = Meta(1.0, "a", "b", 9)
+    object.__setattr__(made, "action_confidence", confidence)
     with pytest.raises(ValueError, match="a confidence is a number from 0 to 1"):
-        Judged(
-            name="restart_service",
-            known=True,
-            offered=True,
-            call=action,
-            meta=Meta(confidence, "a", "b"),
-        )
+        Judged(name="restart_service", known=True, offered=True, call=action, meta=made)
     for edge in (0, 0.0, 1, 1.0):
-        said = Meta(edge, "a", "b")
+        said = Meta(edge, "a", "b", 9 * int(edge))
         Judged(name="restart_service", known=True, offered=True, call=action, meta=said)
 
 

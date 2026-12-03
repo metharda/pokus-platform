@@ -39,7 +39,7 @@ PLATFORM = Path(__file__).resolve().parents[2]
 REGISTRY = load_registry(PLATFORM / "tools" / "registry")
 CONTEXT = context()
 HASH = bundle_hash(BUNDLE)
-META = {"action_confidence": 0.9, "rationale": "It is stopped.", "expected_effect": "It runs."}
+META = {"rationale": "It is stopped.", "expected_effect": "It runs.", "action_confidence": 8}
 DIFF = "--- a/default\n+++ b/default\n@@ -1 +1 @@\n-listen 81;\n+listen 80;\n"
 PATCH = {"node": "web", "path": "/etc/nginx/sites-available/default", "diff": DIFF}
 UNIT = {"node": "web", "unit": "nginx.service"}
@@ -150,7 +150,7 @@ QUESTIONS = [
     ),
     (
         "an-unsure-action",
-        lambda: asked(valid("start_service", UNIT, {**META, "action_confidence": 0.2})),
+        lambda: asked(valid("start_service", UNIT, {**META, "action_confidence": 1})),
         "deny",
         "low_risk_unsure_autonomous",
         "low_risk_below_thresholds",
@@ -247,6 +247,30 @@ def test_what_the_engine_decides_about_a_question_of_the_executors_making(
     decision = engine.decide(question())
     assert (decision.effect, decision.rule_id, decision.reason) == (effect, rule_id, reason)
     assert decision.bundle_hash == HASH
+
+
+@pytest.mark.parametrize("digit", range(10))
+def test_a_digit_passes_the_threshold_of_its_own_share_and_not_of_the_next(
+    engine: Opa, digit: int
+) -> None:
+    # The digit goes through the argument check, and the threshold is the same share, sent
+    # as the executor sends every number: the engine must find the two equal.
+    said = valid("start_service", UNIT, {**META, "action_confidence": digit})
+    own = digit / 9
+    assert said.meta is not None and said.meta.action_confidence == own
+    sure = Diagnosis(present=True, label="service.stopped", confidence=own)
+    least = Thresholds(min_action_confidence=own, min_diagnosis_confidence=own)
+    decision = engine.decide(asked(said, thresholds=least, diagnosis=sure))
+    assert (decision.effect, decision.rule_id) == ("allow", "low_risk_confident")
+    if digit == 9:
+        return
+    more = (digit + 1) / 9
+    for higher in (
+        Thresholds(min_action_confidence=more, min_diagnosis_confidence=own),
+        Thresholds(min_action_confidence=own, min_diagnosis_confidence=more),
+    ):
+        decision = engine.decide(asked(said, thresholds=higher, diagnosis=sure))
+        assert (decision.effect, decision.rule_id) == ("deny", "low_risk_unsure_autonomous")
 
 
 def test_every_tool_of_the_registry_is_known_to_the_bundle_at_its_version(engine: Opa) -> None:
