@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, get_args
 
@@ -312,17 +313,24 @@ def test_the_closed_list_is_the_argument_checks_codes_and_the_three_before_them(
         assert asked(judged)["call"] == {"valid": False, "error": code}
 
 
+UNKNOWN = "an unknown tool is offered to no one and is nothing but unknown"
+WHETHER = "whether a tool is known, and offered, is true or false"
+
+
 @pytest.mark.parametrize(
-    "judged",
+    ("judged", "why"),
     [
-        {"name": "x", "known": False, "offered": True, "error": UNKNOWN_TOOL},
-        {"name": "x", "known": False, "offered": False, "error": "bad_form"},
-        {"name": "x", "known": False, "offered": False, "error": NOT_OFFERED},
-        {"name": "x", "known": False, "offered": False, "error": "forbidden"},
-        {"name": "docker_ps", "known": True, "offered": False, "error": "path_not_allowed"},
-        {"name": "docker_ps", "known": True, "offered": "yes", "error": "bad_form"},
-        {"name": "docker_ps", "known": 1, "offered": True, "error": "bad_form"},
-        {"name": "docker_ps", "known": True, "offered": None, "error": NOT_OFFERED},
+        ({"name": "x", "known": False, "offered": True, "error": UNKNOWN_TOOL}, UNKNOWN),
+        ({"name": "x", "known": False, "offered": False, "error": "bad_form"}, UNKNOWN),
+        ({"name": "x", "known": False, "offered": False, "error": NOT_OFFERED}, UNKNOWN),
+        ({"name": "x", "known": False, "offered": False, "error": "forbidden"}, UNKNOWN),
+        (
+            {"name": "docker_ps", "known": True, "offered": False, "error": "path_not_allowed"},
+            "the arguments of a tool that is not offered are never checked",
+        ),
+        ({"name": "docker_ps", "known": True, "offered": "yes", "error": "bad_form"}, WHETHER),
+        ({"name": "docker_ps", "known": 1, "offered": True, "error": "bad_form"}, WHETHER),
+        ({"name": "docker_ps", "known": True, "offered": None, "error": NOT_OFFERED}, WHETHER),
     ],
     ids=[
         "unknown-and-offered",
@@ -335,8 +343,8 @@ def test_the_closed_list_is_the_argument_checks_codes_and_the_three_before_them(
         "offered-as-nothing",
     ],
 )
-def test_what_is_said_of_a_tool_agrees_with_itself(judged: dict[str, Any]) -> None:
-    with pytest.raises(ValueError):
+def test_what_is_said_of_a_tool_agrees_with_itself(judged: dict[str, Any], why: str) -> None:
+    with pytest.raises(ValueError, match=f"^{re.escape(why)}$"):
         Judged(**judged)
 
 

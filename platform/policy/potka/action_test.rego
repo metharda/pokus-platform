@@ -210,6 +210,20 @@ test_a_digit_does_not_pass_the_threshold_of_the_next_share if {
 	}
 }
 
+# A confidence is compared only as a share. The first rule asks it of every tool that this
+# bundle says changes something; a tool of which its data says neither is still held to it.
+test_a_confidence_out_of_bounds_is_never_confident if {
+	odd := {"odd": {"version": 1, "risk": "low", "mutating": "yes", "applicable_categories": ["service.stopped"]}}
+	tool := {"name": "odd", "known": true, "offered": true, "version": 1}
+	sure := action.decision with input as patched({"tool": tool}) with data.tools as odd
+	sure == whole("allow", "low_risk_confident", "low_risk_confident")
+	every confidence in [7, 1.5, -0.1] {
+		asked := patched({"tool": tool, "meta": {"action_confidence": confidence}})
+		found := action.decision with input as asked with data.tools as odd
+		found == whole("deny", "low_risk_unsure_autonomous", "low_risk_below_thresholds")
+	}
+}
+
 test_rule_input_not_understood if {
 	# An input that leaves a fact out.
 	decide(lacking(["/counters"])) == whole("deny", "input_not_understood", "input_not_understood")

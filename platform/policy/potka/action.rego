@@ -204,10 +204,10 @@ mutating_within_budget if {
 }
 
 confident if {
-	is_number(input.meta.action_confidence)
-	is_number(input.diagnosis.confidence)
-	is_number(input.thresholds.min_action_confidence)
-	is_number(input.thresholds.min_diagnosis_confidence)
+	is_share(input.meta.action_confidence)
+	is_share(input.diagnosis.confidence)
+	is_share(input.thresholds.min_action_confidence)
+	is_share(input.thresholds.min_diagnosis_confidence)
 	input.meta.action_confidence >= input.thresholds.min_action_confidence
 	input.diagnosis.confidence >= input.thresholds.min_diagnosis_confidence
 }

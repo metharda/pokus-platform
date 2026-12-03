@@ -697,6 +697,7 @@ source = { editable = "packages/potka-executor" }
 dependencies = [
     { name = "httpx" },
     { name = "potka-core" },
+    { name = "potka-db" },
     { name = "potka-incus" },
     { name = "potka-tools" },
     { name = "pydantic" },
@@ -706,6 +707,7 @@ dependencies = [
 requires-dist = [
     { name = "httpx", specifier = "==0.28.1" },
     { name = "potka-core", editable = "packages/potka-core" },
+    { name = "potka-db", editable = "packages/potka-db" },
     { name = "potka-incus", editable = "packages/potka-incus" },
     { name = "potka-tools", editable = "packages/potka-tools" },
     { name = "pydantic", specifier = "==2.14.2" },
