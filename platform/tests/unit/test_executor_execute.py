@@ -29,8 +29,7 @@ from potka_testing.fake_incus import lab, running
 from potka_testing.opa import BUNDLE
 from potka_testing.pipelines import Rig, rig
 from potka_testing.registrations import INSTANCES, PROBE_CLIENT, REGISTRY, RUN, TOKEN
-from potka_tools.arguments import check
-from potka_tools.render import render
+from potka_tools.arguments import Call, check
 
 pytestmark = pytest.mark.anyio
 RELEASE = bundle_hash(BUNDLE)
@@ -322,11 +321,9 @@ async def test_the_runner_s_own_failure_has_no_cause_whoever_calls_it(made: Rig)
     runner = InTarget(Broken(lost), artifact_cap_bytes=CAP, count_limit_bytes=COUNT, grace_s=GRACE)
     with made.sessions.call("agent", TOKEN, "call-1") as admitted:
         permit = permit_for(made, admitted, "get_service_status", STATUS)
-        command = render(permit.call)
-        assert command is not None
         permit.use()
         with pytest.raises(Failure) as raised:
-            await runner(permit, command, WEB)
+            await runner(permit, permit.call, WEB)
     # Not only because the pipeline raises a failure anew: the runner's own carries nothing.
     assert raised.value.failure == "output_lost"
     assert raised.value.__cause__ is None and raised.value.__context__ is None
@@ -504,7 +501,7 @@ async def test_a_failure_knows_only_what_a_row_can_hold_and_a_handler_s_has_no_s
     assert (known.failure, known.status, str(known)) == ("output_lost", 503, "output_lost")
     assert known.body() == {"failure": "output_lost"} and "secret" not in repr(known)
 
-    async def handler(permit: Permit) -> Done:
+    async def handler(permit: Permit, call: Call) -> Done:
         raise Known("incus_unavailable", exit_code=3, outputs=(Stream.whole(b"a"), EMPTY))
 
     async with rig(migrated_database, opa_server, handlers={"list_nodes": handler}) as made:
@@ -670,31 +667,27 @@ async def test_nothing_is_run_without_a_permit_whose_work_was_started_for_this_v
     runner = targets.runner()
     with made.sessions.call("agent", TOKEN, "call-1") as admitted:
         permit = permit_for(made, admitted, "get_service_status", STATUS)
-        command = render(permit.call)
-        assert command is not None
+        call = permit.call
         # The permit is there, and its work was not started.
         with pytest.raises(NoPermit, match=r"^not_allowed$"):
-            await runner(permit, command, WEB)
+            await runner(permit, call, WEB)
         permit.use()
-        # Another call's command, and another instance than the call's node.
-        other = render(
-            check(permit.call.tool, {"node": "web", "unit": "webapp.service"}, made.run.context)
-        )
-        probe = render(
-            permit_for(made, admitted, "http_probe", {"node": "web", "endpoint": "site"}).call
-        )
-        assert other is not None and probe is not None
+        # Another call, a call without a command, and another instance than the call's node.
+        other = check(call.tool, {"node": "web", "unit": "webapp.service"}, made.run.context)
+        probe = permit_for(made, admitted, "http_probe", {"node": "web", "endpoint": "site"}).call
+        nodes = permit_for(made, admitted, "list_nodes", {}).call
         for wrong, where in (
             (other, WEB),
             (probe, PROBE_CLIENT),
-            (command, INSTANCES["db"]),
-            (command, PROBE_CLIENT),
-            (command, "t-000000"),
+            (nodes, WEB),
+            (call, INSTANCES["db"]),
+            (call, PROBE_CLIENT),
+            (call, "t-000000"),
         ):
             with pytest.raises(NoPermit, match=r"^not_allowed$"):
                 await runner(permit, wrong, where)
         assert targets.asked == [] and targets.ran() == []
-        done = await runner(permit, command, WEB)
+        done = await runner(permit, call, WEB)
         assert (done.status, done.exit_code) == ("ok", 0) and len(targets.ran()) == 1
 
 

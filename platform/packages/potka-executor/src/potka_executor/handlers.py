@@ -1,7 +1,8 @@
 """The executor's own work for the tools that have no command.
 
 A handler is started like a command: by the pipeline, under the call's
-permit, which it is given. What it answers is an output like a command's.
+permit, which it is given with the call its work is done on. What it
+answers is an output like a command's.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Any, Final
 
+from potka_tools.arguments import Call
 from potka_tools.context import Context, NodeContext
 
 from potka_executor.outputs import Stream
@@ -43,7 +45,7 @@ def nodes_text(context: Context) -> bytes:
     return text.encode("ascii")
 
 
-async def list_nodes(permit: Permit) -> Done:
+async def list_nodes(permit: Permit, call: Call) -> Done:
     """The run's nodes as its registration names them: aliases, services, paths, endpoints.
 
     The answer is made from what the tools' checks hold of the run, which

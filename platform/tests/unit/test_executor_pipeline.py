@@ -334,7 +334,7 @@ async def test_a_handler_s_work_is_started_under_a_permit_recorded_and_counted_l
 async def test_a_mutating_handler_s_call_moves_both_budgets_counters(
     migrated_database: Database, opa_server: str
 ) -> None:
-    async def patch(permit: Permit) -> Done:
+    async def patch(permit: Permit, call: Call) -> Done:
         return Done(status="ok", stdout=Stream.whole(b"1 line changed\n"))
 
     async with rig(migrated_database, opa_server, handlers={"apply_config_patch": patch}) as made:
@@ -348,7 +348,10 @@ async def test_a_mutating_handler_s_call_moves_both_budgets_counters(
         )
         assert len(made.handled) == 1 and made.runner.started == []
         assert (made.run.mutating_calls, sum(made.run.actions.values())) == (1, 1)
-        (ran,) = made.rows("executions")
+        # Two rows of the one call: its path's check in the node, then the handler's work.
+        resolved, ran = made.rows("executions")
+        assert resolved["argv"][3:] == ["realpath", "-e", "--", PATCH["path"]]
+        assert (resolved["status"], resolved["tool_call_id"]) == ("ok", ran["tool_call_id"])
         assert (ran["argv"], ran["status"]) == ([], "ok")
         # The work of a call that names a node is that node's.
         assert (ran["node_alias"], ran["instance_name"]) == ("web", INSTANCES["web"])
@@ -1345,7 +1348,7 @@ def logged(caplog: pytest.LogCaptureFixture) -> list[str]:
 async def test_a_handler_that_breaks_closes_the_run_and_leaves_its_row(
     migrated_database: Database, opa_server: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async def broken(permit: Permit) -> Done:
+    async def broken(permit: Permit, call: Call) -> Done:
         raise RuntimeError("S3cret of-the-handler")
 
     async with rig(migrated_database, opa_server, handlers={"list_nodes": broken}) as made:
@@ -1403,7 +1406,7 @@ async def test_a_command_that_breaks_or_ends_as_no_command_can_closes_the_run(
 async def test_a_handler_s_end_with_a_command_s_status_or_check_closes_the_run(
     migrated_database: Database, opa_server: str, ends: Done
 ) -> None:
-    async def odd(permit: Permit) -> Done:
+    async def odd(permit: Permit, call: Call) -> Done:
         return ends
 
     async with rig(migrated_database, opa_server, handlers={"list_nodes": odd}) as made:

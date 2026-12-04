@@ -109,7 +109,9 @@ class Targets:
         fake: The Incus.
         client: The one client every command goes through, as in the service.
         ends: How the next commands end, by their first words after
-            ``timeout``'s three; a command no entry names ends with 0.
+            ``timeout``'s three; a command no entry names ends with 0,
+            but the command that resolves a path, which the instance's
+            own files answer then.
         hold: Set by a test to keep every command running until it is
             set again.
     """
@@ -123,10 +125,13 @@ class Targets:
         """The commands that ran in INSTANCE."""
         return self.fake.instance("bench", instance).inside.executions
 
-    def answer(self, inside: Inside, asked: Execution) -> Ended:
+    def answer(self, inside: Inside, asked: Execution) -> Ended | None:
         if self.hold is not None:
             assert self.hold.wait(30)
-        return self.ends.get(asked.argv[3:5], Ended(0, b"active\n"))
+        words = asked.argv[3:5]
+        if words not in self.ends and words[:1] == ("realpath",):
+            return None
+        return self.ends.get(words, Ended(0, b"active\n"))
 
     def runner(self) -> InTarget:
         return InTarget(self.client, artifact_cap_bytes=CAP, count_limit_bytes=COUNT, grace_s=GRACE)

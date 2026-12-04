@@ -17,9 +17,14 @@ Every call that names a run whose session is open takes the same way:
 5. A **permit** is made, and with it alone anything is carried out: a
    tool's command or its handler. The permit's use is what counts as an
    execution, for a handler as for a command.
-6. What was carried out is **recorded**: its outputs as artifacts first,
+6. A tool with a **path** has the call's node resolve it first, under the
+   same permit, and acts on the answer or not at all
+   (`potka_executor.paths`). The one or two commands that ask the node
+   are the executor's own: each has a row of its own, like everything
+   that is started in a target.
+7. What was carried out is **recorded**: its outputs as artifacts first,
    then its row, written once.
-7. The orchestrator is sent the call's **event**, and the caller the
+8. The orchestrator is sent the call's **event**, and the caller the
    result.
 
 A call that is unknown, does not fit or is denied ends after the decision
@@ -47,9 +52,10 @@ from potka_db.calls import Execution, PolicyDecision, RecordError, Records, Tool
 from potka_db.calls import Status as RowStatus
 from potka_tools.arguments import ArgumentError, Call, Meta, check, check_meta
 from potka_tools.registry import FORBIDDEN, Name, Registry, Tool
-from potka_tools.render import Command, render
+from potka_tools.render import TIMEOUT, render
 from pydantic import TypeAdapter, ValidationError
 
+from potka_executor import paths
 from potka_executor.errors import Failure, Refused, Word
 from potka_executor.opa import AnotherBundle, Opa, PolicyUnavailable
 from potka_executor.orchestrator import (
@@ -388,8 +394,12 @@ def _fits(done: Done, command: bool) -> bool:
     return done.exit_code is not None
 
 
-Handler = Callable[[Permit], Awaitable[Done]]
-"""A tool's handler: the executor's own work for a call, under its permit."""
+Handler = Callable[[Permit, Call], Awaitable[Done]]
+"""A tool's handler: the executor's own work for a call, under its permit.
+
+It is given the call its work is done on: the permit's, with its path as
+the call's node resolved it.
+"""
 
 MAX_STATUS: Final = 2**31 - 1
 
@@ -433,16 +443,55 @@ class Known(Failure):
         self.check: Final = check
 
 
+@dataclass(frozen=True)
+class Helper:
+    """A command of the executor's own, run in a call's node for the call: no tool's.
+
+    Attributes:
+        program: The program and its arguments.
+        timeout_s: The seconds after which ``timeout`` ends it.
+        kill_after_s: The seconds after that at which it kills it.
+        keep: The most bytes that are kept of each of its outputs.
+    """
+
+    program: tuple[str, ...]
+    timeout_s: int
+    kill_after_s: int
+    keep: int
+
+    @property
+    def argv(self) -> tuple[str, ...]:
+        """What is run: the program under ``timeout``, as a tool's command is."""
+        return (TIMEOUT, f"--kill-after={self.kill_after_s}s", f"{self.timeout_s}s", *self.program)
+
+
 class Commands(Protocol):
     """What runs a tool's command in a target, under the call's permit."""
 
-    async def __call__(self, permit: Permit, command: Command, instance: str) -> Done:
-        """Run COMMAND in INSTANCE and say how it ended.
+    async def __call__(self, permit: Permit, call: Call, instance: str) -> Done:
+        """Run the command of CALL in INSTANCE and say how it ended.
+
+        CALL is the permit's call, or it with its path as the call's node
+        resolved it.
 
         Raises:
             Failure: The infrastructure failed. A `Known` when the
                 command had run before it: what is known of the command
                 is recorded with the failure.
+        """
+
+    async def helper(self, permit: Permit, helper: Helper, instance: str) -> Done:
+        """Run HELPER in INSTANCE, the node of the permit's call, and say how it ended.
+
+        Returns:
+            ``ok`` for status 0; an ``error`` with its status for any
+            other status that is the program's own answer.
+
+        Raises:
+            Failure: The infrastructure failed, or the helper did not
+                run to an answer of its own (ended by ``timeout``, not
+                there, not runnable): the target is unusable. A `Known`
+                when it had run.
         """
 
 
@@ -520,8 +569,12 @@ class Pipeline:
         self._clock: Final = clock
 
     def carries_out(self, tool: Tool) -> bool:
-        """Whether this executor has what carries TOOL out: its command, or its handler."""
-        return tool.command is not None or tool.handler in self._handlers
+        """Whether this executor has what carries TOOL out.
+
+        Its command or its handler, and, for a tool with a path, the way
+        its path is resolved in the target before it acts.
+        """
+        return paths.known(tool) and (tool.command is not None or tool.handler in self._handlers)
 
     def _ms(self, since: float) -> int:
         return max(0, round((self._clock() - since) * 1000))
@@ -614,20 +667,23 @@ class Pipeline:
                 return await self._told(admitted, asked, judged, recorded, result)
         permit = self._permit(admitted, recorded, approval)
         done, work, took = await self._carried_out(permit)
-        out, cut_out = shown(done.stdout, work.limit)
-        err, cut_err = shown(done.stderr, work.limit)
+        # A call that its path's check refused has no work of its tool's, and no output.
+        limit = 1 if work is None else work.limit
+        out, cut_out = shown(done.stdout, limit)
+        err, cut_err = shown(done.stderr, limit)
         check: PostCheck | None = None
         cut_check = False
         if done.post_check is not None:
-            check_out, cut_one = shown(done.post_check.stdout, work.limit)
-            check_err, cut_two = shown(done.post_check.stderr, work.limit)
+            check_out, cut_one = shown(done.post_check.stdout, limit)
+            check_err, cut_two = shown(done.post_check.stderr, limit)
             check = PostCheck(
                 exit_code=done.post_check.exit_code, stdout=check_out, stderr=check_err
             )
             cut_check = cut_one or cut_two
         # Cut for its artifact or cut for the caller: either is a cut, and the text says so.
         truncated = cut_out or cut_err or cut_check
-        await self._ran(permit, work, took, done, check, truncated)
+        if work is not None:
+            await self._ran(permit, work, took, done, check, truncated)
         result = Result(
             status=done.status,
             exit_code=done.exit_code,
@@ -742,31 +798,123 @@ class Pipeline:
         # Allowed by a bundle that may not allow it: this is no bundle to act on.
         raise Failure("policy_unavailable")
 
-    async def _carried_out(self, permit: Permit) -> tuple[Done, _Work, int]:
+    async def _carried_out(self, permit: Permit) -> tuple[Done, _Work | None, int]:
         """Carry the permitted call out: the one place where anything is started.
 
         A handler's work is started here as a command is, under the same
-        permit, and counted alike. Work that ends as a failure of the
-        infrastructure has its row with what is known.
+        permit, and counted alike. A tool with a path has the call's node
+        resolve it first, and acts on the answer; a path that is not
+        there, or leads out of the places the tool may be given, ends the
+        call with the model's error and nothing of the tool is started.
+        Work that ends as a failure of the infrastructure has its row
+        with what is known.
 
         Returns:
-            How it ended, where it was done, and the milliseconds it took.
+            How it ended, where the tool's work was done (None when none
+            was started), and the milliseconds that work took.
         """
         run, call = permit.admitted.run, permit.call
+        said = call.tool.command
+        asked = paths.question(call)
+        # Where the call is carried out, found before anything is started.
+        node = "" if call.node is None else run.instances[call.node]
+        if said is not None and said.on == "probe_client":
+            instance = run.conditions.probe_client
+        elif said is not None:
+            instance = run.instances[call.node or ""]
+        else:
+            # A handler's own work has no command; it is a node's when the call names one.
+            instance = node
+        permit.use()
+        if asked is not None:
+            acting = await self._resolved(permit, asked, node)
+            if isinstance(acting, Done):
+                return acting, None, 0
+            call = acting
         command = render(call)
         start: Callable[[], Awaitable[Done]]
         if command is not None:
-            on_probe = command.on == "probe_client"
-            instance = run.conditions.probe_client if on_probe else run.instances[call.node or ""]
             work = _Work(call.node or "", instance, command.argv, command.max_output_bytes)
-            start = partial(self._commands, permit, command, instance)
+            start = partial(self._commands, permit, call, instance)
         else:
-            # A handler's own work has no command; it is a node's when the call names one.
             handler = self._handlers[call.tool.handler or ""]
-            instance = "" if call.node is None else run.instances[call.node]
             work = _Work(call.node or "", instance, (), call.tool.max_output_bytes or 1)
-            start = partial(handler, permit)
-        permit.use()
+            start = partial(handler, permit, call)
+        done, took = await self._started(permit, work, start, command is not None)
+        return done, work, took
+
+    async def _resolved(self, permit: Permit, asked: paths.Question, instance: str) -> Call | Done:
+        """Have the call's node resolve the call's path, and hold the answer to the rule.
+
+        The tool acts on what the first question resolved, when the rule
+        passes it. Whenever it does not act, a second question is asked,
+        where the path would lead, and that answer alone says which of
+        the two words the model is told: ``link_outside`` for a path that
+        would lead out of the places of its tool, ``not_found`` for one
+        that would stay in them. A name that is there and one that is
+        not, behind a link that leads out, so end alike.
+
+        Returns:
+            The call its tool acts on, with the resolved path; or the
+            model's error, ``not_found`` or ``link_outside``, when the
+            tool does not act.
+        """
+        run, call = permit.admitted.run, permit.call
+        answered = await self._asked(permit, instance, paths.PROGRAM, asked.path)
+        if answered is not None:
+            acting = paths.settled(call, run.context, asked, answered)
+            if acting is not None:
+                return acting
+        would = await self._asked(permit, instance, paths.WOULD, asked.path)
+        inside = would is not None and paths.settled(call, run.context, asked, would) is not None
+        return Done(status="error", error="not_found" if inside else "link_outside")
+
+    async def _asked(
+        self, permit: Permit, instance: str, program: tuple[str, ...], path: str
+    ) -> str | None:
+        """Ask the call's node one question about the call's path: the answer.
+
+        The command is started like a tool's, under the used permit, and
+        has its row: its status and its outputs, as artifacts. Only an
+        answer of ``realpath``'s own is read; anything else is a failure
+        that keeps what is known of the command.
+
+        Returns:
+            The path it answered; None when it said that the path cannot
+            be resolved, which only the first question can say.
+        """
+        helper = Helper((*program, path), paths.TIMEOUT_S, paths.KILL_AFTER_S, paths.KEEP)
+        work = _Work(permit.call.node or "", instance, helper.argv, helper.keep)
+
+        async def ask() -> Done:
+            ended = await self._commands.helper(permit, helper, instance)
+            status, out, err = ended.exit_code, ended.stdout, ended.stderr
+            whole = not out.cut and not err.cut
+            if status == paths.RESOLVED and whole and paths.answer(out.kept) is not None:
+                return ended
+            cannot = status == paths.NOT_THERE and whole and paths.cannot(out.kept, err.kept)
+            if cannot and program == paths.PROGRAM:
+                return ended
+            # It ran, and what it said is no answer of its own: nothing is done on it.
+            raise Known("target_unusable", exit_code=status, outputs=(out, err))
+
+        done, took = await self._started(permit, work, ask, command=True)
+        await self._ran(permit, work, took, done, None, done.stdout.cut or done.stderr.cut)
+        return None if done.exit_code != paths.RESOLVED else paths.answer(done.stdout.kept)
+
+    async def _started(
+        self, permit: Permit, work: _Work, start: Callable[[], Awaitable[Done]], command: bool
+    ) -> tuple[Done, int]:
+        """Start work for the used permit's call and wait for its end.
+
+        Returns:
+            How it ended, and the milliseconds it took.
+
+        Raises:
+            Failure: It ended as a failure, or as no end its kind of
+                work can have: its row is written with what is known.
+        """
+        run = permit.admitted.run
         began = self._clock()
         ended: object = None
         broke: str | None = None
@@ -776,8 +924,8 @@ class Pipeline:
             # Not a failure the work knows of: an error of the executor's own.
             broke = type(wrong).__name__
         took = self._ms(began)
-        if broke is None and isinstance(ended, Done) and _fits(ended, command is not None):
-            return ended, work, took
+        if broke is None and isinstance(ended, Done) and _fits(ended, command):
+            return ended, took
         failed: Word = "target_unusable"
         if broke is None and isinstance(ended, Failure) and ended.failure in get_args(RowStatus):
             failed = ended.failure
@@ -786,7 +934,7 @@ class Pipeline:
             with log_context(run_id=run.run_id):
                 log.error("the work of a call broke: %s", broke or NO_END)
         # What a command's failure knows of the command; a handler's own work has no status.
-        known = ended if isinstance(ended, Known) and command is not None else None
+        known = ended if isinstance(ended, Known) and command else None
         await self._lost(permit, work, failed, took, known)
         raise Failure(failed)
 

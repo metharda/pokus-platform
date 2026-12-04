@@ -41,6 +41,15 @@ same limits. Its result is told as it is, whatever its status, except
 125. Its outputs are no artifacts: no more of them is kept than the
 model is shown, and their sizes are known as the command's are.
 
+A command of the executor's own (a helper: the check of a path, a
+validator) runs the same way in the call's node, under the same permit.
+It is no tool's, so its end is read otherwise: a helper must run to an
+answer of its own. Status 0 is ``ok``; a status of ``timeout``'s (124,
+137, whenever it comes), and 126 or 127, a helper that is not there or
+cannot be run, say that the target is unusable, as 125 does; any other
+status is the helper's own answer, given back as an ``error`` with the
+status for whoever asked to read.
+
 A call that is ended from outside while its command runs does not end
 the command: it runs on in the target to its own limits, the thread
 waits for it and removes its records, and the pipeline closes the run.
@@ -55,11 +64,13 @@ from typing import Final, Protocol
 
 from potka_incus import client as incus
 from potka_incus.environment import ENVIRONMENT
-from potka_tools.render import Command, render
+from potka_tools.arguments import Call
+from potka_tools.render import render
 
+from potka_executor import paths
 from potka_executor.errors import Failure, Word
 from potka_executor.outputs import Stream
-from potka_executor.pipeline import MAX_STATUS, Checked, Done, Known, NoPermit, Permit
+from potka_executor.pipeline import MAX_STATUS, Checked, Done, Helper, Known, NoPermit, Permit
 
 AT_THE_LIMIT: Final = (124, 137)
 """The statuses of a command that ``timeout`` ended, or killed after its limit."""
@@ -67,6 +78,8 @@ TIMEOUT_FAILED: Final = 125
 """The status with which ``timeout`` says that it failed itself."""
 STATUSES: Final = range(256)
 """The statuses a command under ``timeout`` can end with."""
+NO_ANSWER: Final = (124, 137, 126, 127)
+"""The statuses with which a helper did not run to an answer of its own."""
 
 
 class Target(Protocol):
@@ -136,25 +149,30 @@ class InTarget:
         self._grace_s: Final = grace_s
         self._threads: Final = threads
 
-    async def __call__(self, permit: Permit, command: Command, instance: str) -> Done:
-        """Run COMMAND in INSTANCE under PERMIT, and its check after it; how they ended.
+    async def __call__(self, permit: Permit, call: Call, instance: str) -> Done:
+        """Run the command of CALL in INSTANCE under PERMIT, and its check after it.
 
         Raises:
-            NoPermit: The permit's work was not started, or COMMAND or
-                INSTANCE is not its call's: nothing is run.
+            NoPermit: The permit's work was not started; CALL is not the
+                permit's, nor it with its path as a target may have
+                resolved it; CALL has no command; or INSTANCE is not
+                where it runs. Nothing is run.
             Failure: ``target_unusable`` (not ended after its wait, not
                 known to have ended, or ``timeout`` failed),
                 ``output_lost``, ``incus_unavailable``; with what is
                 known of the command when it had run.
         """
-        call, run = permit.call, permit.admitted.run
+        run = permit.admitted.run
+        command = render(call)
         where = run.instances.get(call.node or "")
-        if command.on == "probe_client":
+        if command is not None and command.on == "probe_client":
             where = run.conditions.probe_client
-        if not permit.used or command != render(call) or instance != where:
+        own = permit.used and paths.its_own(call, permit.call, run.context)
+        if command is None or not own or instance != where:
             # Never: the pipeline starts a call's own command, where the call runs.
             raise NoPermit("not_allowed")
-        ran = await self._run(instance, command, command.argv, self._cap, self._count)
+        wait = command.timeout_s + command.kill_after_s + self._grace_s
+        ran = await self._run(instance, wait, command.argv, self._cap, self._count)
         out, err = _stream(ran.stdout), _stream(ran.stderr)
         if ran.exit_code in AT_THE_LIMIT and ran.seconds >= command.timeout_s:
             return Done(status="timeout", stdout=out, stderr=err, exit_code=ran.exit_code)
@@ -165,7 +183,7 @@ class InTarget:
             checked: incus.Capped | None = None
             lost: Word = "incus_unavailable"
             try:
-                checked = await self._run(instance, command, command.post_check, keep, self._count)
+                checked = await self._run(instance, wait, command.post_check, keep, self._count)
             except Failure as failed:
                 lost = failed.failure
             if checked is None:
@@ -178,10 +196,36 @@ class InTarget:
             status="error", stdout=out, stderr=err, exit_code=ran.exit_code, post_check=check
         )
 
+    async def helper(self, permit: Permit, helper: Helper, instance: str) -> Done:
+        """Run HELPER in INSTANCE, the node of PERMIT's call; how it ended.
+
+        Raises:
+            NoPermit: The permit's work was not started, INSTANCE is not
+                the node of its call, or HELPER is no question about the
+                path of its call: nothing is run.
+            Failure: As a command's; and ``target_unusable`` for a
+                helper that did not run to an answer of its own, with
+                its status and what it wrote.
+        """
+        call, run = permit.call, permit.admitted.run
+        there = call.node is not None and instance == run.instances.get(call.node)
+        if not permit.used or not there or not paths.asks(call, helper.program):
+            # Never: the pipeline starts a helper for a call whose work it started, in its
+            # node, and the helper is a question about that call's own path.
+            raise NoPermit("not_allowed")
+        wait = helper.timeout_s + helper.kill_after_s + self._grace_s
+        ran = await self._run(instance, wait, helper.argv, min(helper.keep, self._cap), self._count)
+        out, err = _stream(ran.stdout), _stream(ran.stderr)
+        if ran.exit_code in NO_ANSWER:
+            raise Known("target_unusable", exit_code=ran.exit_code, outputs=(out, err))
+        if ran.exit_code == 0:
+            return Done(status="ok", stdout=out, stderr=err, exit_code=0)
+        return Done(status="error", stdout=out, stderr=err, exit_code=ran.exit_code)
+
     async def _run(
-        self, instance: str, command: Command, argv: tuple[str, ...], keep: int, count: int
+        self, instance: str, wait: int, argv: tuple[str, ...], keep: int, count: int
     ) -> incus.Capped:
-        """Run ARGV in INSTANCE, off the event loop, and wait for its end.
+        """Run ARGV in INSTANCE, off the event loop, and wait WAIT seconds for its end.
 
         Raises:
             Failure: The client's error, as its word; or a status that
@@ -196,7 +240,7 @@ class InTarget:
             keep=keep,
             count=count,
             environment=dict(ENVIRONMENT),
-            wait=command.timeout_s + command.kill_after_s + self._grace_s,
+            wait=wait,
         )
         ended: incus.Capped | None = None
         failed: Word = "incus_unavailable"

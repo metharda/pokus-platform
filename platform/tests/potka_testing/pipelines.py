@@ -20,17 +20,19 @@ from typing import Any
 from potka_core.client import async_client
 from potka_db.calls import Records
 from potka_db.connection import engine
+from potka_executor import paths
 from potka_executor.bundle import bundle_hash
 from potka_executor.errors import Failure
 from potka_executor.handlers import HANDLERS
 from potka_executor.opa import Opa
 from potka_executor.orchestrator import Orchestrator
 from potka_executor.outputs import Stream
-from potka_executor.pipeline import Asked, Commands, Done, Handler, Permit, Pipeline
+from potka_executor.pipeline import Asked, Commands, Done, Handler, Helper, Permit, Pipeline
 from potka_executor.policy import policy_input
 from potka_executor.results import Result
 from potka_executor.sessions import Run, Sessions
-from potka_tools.render import Command
+from potka_tools.arguments import Call
+from potka_tools.render import Command, render
 
 from potka_testing.contract import Database
 from potka_testing.opa import BUNDLE, DECISION_PATH
@@ -65,6 +67,17 @@ class Runner:
             of the infrastructure, or any other. A test may set what is
             no end at all.
         hold: Set by a test to keep a command running until it is set.
+        helped: The helpers it was asked to start, each with its instance.
+        resolves: How the helper that resolves a path ends, or the
+            error it ends as, like `ends`. None, as it is unless a test
+            sets it: it answers the path it was asked, as a target
+            without links does.
+        would: The same for the helper that says where a path would
+            lead. None, as it is unless a test sets it: it answers as
+            `resolves` does when that is an answer (what exists leads
+            where it is), and the path it was asked otherwise.
+        acted: The call each command was started for: the permit's, or
+            it with its path resolved.
     """
 
     started: list[tuple[Command, str]] = field(default_factory=list)
@@ -72,11 +85,18 @@ class Runner:
         default_factory=lambda: Done(status="ok", exit_code=0, stdout=Stream.whole(b"active\n"))
     )
     hold: asyncio.Event | None = None
+    helped: list[tuple[Helper, str]] = field(default_factory=list)
+    resolves: Any = None
+    would: Any = None
+    acted: list[Call] = field(default_factory=list)
 
-    async def __call__(self, permit: Permit, command: Command, instance: str) -> Done:
+    async def __call__(self, permit: Permit, call: Call, instance: str) -> Done:
         """Keep what was asked for; nothing is started without a permit that was used."""
         assert permit.used
+        command = render(call)
+        assert command is not None
         self.started.append((command, instance))
+        self.acted.append(call)
         if self.hold is not None:
             await self.hold.wait()
         if isinstance(self.ends, Failure):
@@ -84,6 +104,22 @@ class Runner:
         if isinstance(self.ends, BaseException):
             raise self.ends
         made: Done = self.ends
+        return made
+
+    async def helper(self, permit: Permit, helper: Helper, instance: str) -> Done:
+        """Keep the helper that was asked for, and end it as the test said."""
+        assert permit.used
+        self.helped.append((helper, instance))
+        ends = self.resolves
+        if helper.program[:-1] == paths.WOULD:
+            there = isinstance(ends, Done) and ends.exit_code == paths.RESOLVED
+            ends = self.would if self.would is not None or not there else ends
+        if ends is None:
+            asked = helper.program[-1].encode()
+            return Done(status="ok", exit_code=0, stdout=Stream.whole(asked + b"\n"))
+        if isinstance(ends, BaseException):
+            raise ends
+        made: Done = ends
         return made
 
 
@@ -147,10 +183,10 @@ class Rig:
 def seen(handler: Handler, handled: list[Permit]) -> Handler:
     """HANDLER, keeping in HANDLED the permit of each start."""
 
-    async def started(permit: Permit) -> Done:
+    async def started(permit: Permit, call: Call) -> Done:
         assert permit.used
         handled.append(permit)
-        return await handler(permit)
+        return await handler(permit, call)
 
     return started
 
