@@ -30,6 +30,13 @@ def test_a_kept_output_says_where_its_text_comes_from(tmp_path: Path) -> None:
     assert full.content == b"fallocate: fallocate failed: No space left on device\n---\nmore\n"
     assert (full.source, full.recorded, full.status) == ("recorded", "2026-01-01 base/1.0.1", 1)
     assert full.ended() == Ended(1, b"", full.content)
+    # Recorded from a target, it is confirmed; recorded outside one, it is not yet.
+    (tmp_path / "realpath-gone.txt").write_bytes(
+        b"source: recorded\nrecorded: 2026-01-01 coreutils 9.4 on a machine, outside a target\n"
+        b"status: 1\nstream: stderr\n---\nrealpath: /a: No such file or directory\n"
+    )
+    assert outputs.manual(tmp_path) == ["stat-ext4"]
+    assert outputs.unconfirmed(tmp_path) == ["realpath-gone", "stat-ext4"]
 
 
 @pytest.mark.parametrize(
@@ -56,4 +63,5 @@ def test_a_file_of_another_form_is_refused(raw: bytes) -> None:
 def test_every_kept_output_of_the_repository_has_the_form() -> None:
     for name in outputs.names():
         kept = outputs.output(name)
-        assert kept.name == name and kept.content, name
+        # Only a program that ``timeout`` ended is kept with nothing written.
+        assert kept.name == name and (kept.content or kept.status == 124), name

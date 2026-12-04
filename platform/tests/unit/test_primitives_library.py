@@ -372,7 +372,7 @@ def test_every_program_of_the_library_is_the_service_s_own_or_in_every_golden_im
         assert any(blueprint.carries(str(package)) for blueprint in table.blueprints.values())
 
 
-def test_every_kept_output_is_named_where_tests_read_it_and_all_are_still_written_by_hand() -> None:
+def test_every_kept_output_is_named_where_tests_read_it_and_none_is_confirmed_by_a_target() -> None:
     tests = Path(__file__).resolve().parents[1]
     readers = [
         path
@@ -384,8 +384,11 @@ def test_every_kept_output_is_named_where_tests_read_it_and_all_are_still_writte
     assert len(readers) > 20
     # A file that no test or stand-in names is read by none.
     assert [name for name in outputs.names() if not any(f'"{name}"' in text for text in read)] == []
-    assert outputs.manual() == outputs.names()
-    assert len(outputs.names()) == 35
+    # Written by hand, but for what one program answered outside a target.
+    recorded = [name for name in outputs.names() if name not in outputs.manual()]
+    assert recorded == [name for name in outputs.names() if name.startswith("realpath-")]
+    assert (len(outputs.manual()), len(recorded)) == (35, 26)
+    assert outputs.unconfirmed() == outputs.names()
 
 
 WRONG: tuple[Any, ...] = (MARK, [MARK], {"key": MARK}, 918273645, f"/{MARK}/../x", None, True)

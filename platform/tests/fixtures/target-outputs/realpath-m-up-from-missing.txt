@@ -1,0 +1,6 @@
+source: recorded
+recorded: 2026-12-03 coreutils 9.4-3ubuntu6.3 on Ubuntu 24.04, outside a target
+status: 0
+stream: stdout
+---
+/tmp/lab/real/dir/file

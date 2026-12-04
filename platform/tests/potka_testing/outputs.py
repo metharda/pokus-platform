@@ -7,7 +7,9 @@ comes from:
 
 * ``source: manual``: written from the program's documentation;
 * ``source: recorded``, with ``recorded: <date> <image>``: captured from a
-  real target.
+  real target; or with ``recorded: <date> <package and system>, outside a
+  target``: captured from the same program of the same package on a machine
+  that is no target, which no target has confirmed yet.
 
 A file is a header of ``key: value`` lines, a line ``---``, and then the
 bytes of one stream, exactly as the program wrote them. The header has
@@ -36,7 +38,8 @@ class Output:
     Attributes:
         name: The file's name without its suffix.
         source: ``manual`` or ``recorded``.
-        recorded: For a recorded one, when and from which image.
+        recorded: For a recorded one, when and from which image, or from
+            which package outside a target.
         status: The program's exit status.
         stream: The stream the bytes were written to.
         content: The bytes.
@@ -105,5 +108,21 @@ def output(name: str, directory: Path = OUTPUTS) -> Output:
 
 
 def manual(directory: Path = OUTPUTS) -> list[str]:
-    """The names of the outputs that no real target has confirmed yet."""
+    """The names of the outputs that were written from a program's documentation."""
     return [name for name in names(directory) if output(name, directory).source == "manual"]
+
+
+OUTSIDE = ", outside a target"
+
+
+def unconfirmed(directory: Path = OUTPUTS) -> list[str]:
+    """The names of the outputs that no real target has confirmed yet.
+
+    The ones written by hand, and the ones recorded outside a target.
+    """
+    return [
+        name
+        for name in names(directory)
+        if output(name, directory).source == "manual"
+        or output(name, directory).recorded.endswith(OUTSIDE)
+    ]
