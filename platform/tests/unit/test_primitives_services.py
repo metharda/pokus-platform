@@ -100,7 +100,8 @@ def test_the_library_has_all_sixteen_faults_and_no_other() -> None:
         "pg.stop",
         "redis.stop",
     }
-    assert {step.version for step in library.PRIMITIVES.values()} == {1}
+    later = {name: step.version for name, step in library.PRIMITIVES.items() if step.version != 1}
+    assert later == {"file.mutate": 2, "file.write": 2}
 
 
 def netem(**more: Any) -> Any:

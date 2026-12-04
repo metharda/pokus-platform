@@ -81,6 +81,7 @@ PROGRAMS = (
     "mkdir",
     "pg_isready",
     "psql",
+    "realpath",
     "redis-cli",
     "stat",
     "systemctl",
@@ -111,7 +112,7 @@ STATEMENT = (
 
 def prepared() -> tuple[FakeIncus, Targets, Units]:
     """A node on which every fault of the library can be made once, and its units."""
-    fake, targets = run(programs=PROGRAMS)
+    fake, targets = run(programs=PROGRAMS, writable={"web": ("/etc",)})
     within = inside(fake, "web")
     Files(within)
     Disk(within, inodes=1_000_000, taken=1000)
@@ -357,6 +358,7 @@ def test_every_program_of_the_library_is_the_service_s_own_or_in_every_golden_im
         "mkdir": "coreutils",
         "pg_isready": "postgresql",
         "psql": "postgresql",
+        "realpath": "coreutils",
         "redis-cli": "redis-server",
         "stat": "coreutils",
         "systemctl": "systemd",

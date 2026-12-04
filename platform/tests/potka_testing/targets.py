@@ -9,7 +9,7 @@ can look for the name where only the alias may be.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 
 from potka_incus.fake import FakeIncus
 from potka_incus.inside import Inside
@@ -27,9 +27,16 @@ SBIN = frozenset({"tc", "nginx"})
 
 
 def run(
-    driver: str = "lvm", *, programs: Iterable[str] = (), aliases: Iterable[str] = ("web", "db")
+    driver: str = "lvm",
+    *,
+    programs: Iterable[str] = (),
+    aliases: Iterable[str] = ("web", "db"),
+    writable: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[FakeIncus, Targets]:
-    """A lab with one running instance for each alias, and the run's targets."""
+    """A lab with one running instance for each alias, and the run's targets.
+
+    WRITABLE is what a fault may write on each node; without it, nothing anywhere.
+    """
     fake = lab(driver)
     incus = client(fake, PROJECT)
     nodes = {alias: INSTANCES[alias] for alias in aliases}
@@ -43,7 +50,7 @@ def run(
             within.link(link, target)
         for program in programs:
             install(within, program)
-    return fake, Targets(incus, nodes)
+    return fake, Targets(incus, nodes, writable=writable)
 
 
 def install(within: Inside, program: str) -> None:

@@ -4,6 +4,19 @@ A file is read and written through the files calls. They keep the owner
 and the mode of a file that exists, so those are set with ``chown`` and
 ``chmod`` where a fault asks for them.
 
+Where the two faults that write a content may write it is declared: a
+node has the files, and the directories with everything below them, that
+the description of its system gives to faults (`Node.writable`). A path is
+held to them as the node resolves it, not as it is written: the file's
+directory is resolved there, every symbolic link in it followed, and the
+place the write would land must be a declared path or lie below one
+(``path_not_declared``). So a link inside a declared directory to another
+declared place is followed, and one that leads out is refused. The file's
+own name is never followed: a link there is no regular file. The write
+then goes to the resolved place. A node with no declared path is written
+nowhere. Between the question and the write the target can change: what
+was resolved is the path at that moment.
+
 What these faults keep a scenario from, so that it places no program of
 its own by accident: no file is made with an execute bit and none gains
 one; a file that has one is not rewritten; and no file is written in the
@@ -11,7 +24,10 @@ places whose files are run, or name commands that are run, without
 anything else being asked (`potka_core.places.COMMAND_PLACES`: systemd's
 units, cron's tables, what a login or a boot reads). The list is of the
 places that are known, and no proof: that a file elsewhere is read by
-nothing that runs what it says is the scenario's to hold.
+nothing that runs what it says is the scenario's to hold. The places, and
+``/dev``, ``/proc`` and ``/sys``, are refused for the path as it is
+written and for the place it resolves to (``path_refused``), whatever is
+declared.
 
 A path that is a pipe or a device outside ``/dev`` is read like a file,
 and the read ends only with the client's wait.
@@ -23,7 +39,7 @@ import posixpath
 import re
 from typing import Annotated, Final, Literal
 
-from potka_core.places import COMMAND_PLACES
+from potka_core.places import COMMAND_PLACES, in_command_place
 from potka_incus.client import File
 from pydantic import AfterValidator, Field, model_validator
 
@@ -38,10 +54,11 @@ from potka_primitives.base import (
 )
 from potka_primitives.context import Node
 from potka_primitives.errors import Refusal
-from potka_primitives.values import AbsolutePath, below
+from potka_primitives.values import REFUSED_ROOTS, AbsolutePath, below
 
 CHMOD: Final = Program("chmod", "coreutils")
 CHOWN: Final = Program("chown", "coreutils")
+REALPATH: Final = Program("realpath", "coreutils")
 STAT: Final = Program("stat", "coreutils")
 EXECUTE: Final = 0o111
 # What ``stat --format=%F`` calls the two kinds of file a fault may change.
@@ -125,6 +142,28 @@ WritablePath = Annotated[AbsolutePath, AfterValidator(_no_command_place)]
 """A file a fault may write: an absolute path outside the places of `COMMAND_PLACES`."""
 
 
+def placed(node: Node, path: str) -> str:
+    """Where a write at PATH lands in the node, when a fault may write there.
+
+    The directory of PATH as the node resolves it, and PATH's last name,
+    which is not followed.
+
+    Raises:
+        Refusal: ``file_not_found``: the directory, or a part of it, is
+            not there. ``path_not_declared``: the place is none of the
+            node's declared paths and lies below none. ``path_refused``:
+            the place is one whose files are run, or lies in ``/dev``,
+            ``/proc`` or ``/sys``. And what `Node.resolved` refuses.
+    """
+    above, name = posixpath.split(path)
+    place = posixpath.join(node.resolved(above), name)
+    if not any(below(place, declared) for declared in node.writable):
+        raise Refusal("path_not_declared")
+    if in_command_place(place) or any(below(place, root) for root in REFUSED_ROOTS):
+        raise Refusal("path_refused")
+    return place
+
+
 class WriteParams(Params):
     """A file and what it holds."""
 
@@ -141,12 +180,19 @@ class WriteParams(Params):
 
 
 class FileWrite(Primitive[WriteParams]):
-    """``file.write``: write a file, new or in place of what it held."""
+    """``file.write``: write a file, new or in place of what it held.
+
+    The file is written only where the description of the node's system
+    lets a fault write. Its directory is resolved in the node, every
+    symbolic link in it followed, and the place the write lands must be
+    one of the node's fault write paths or lie below one. A symbolic link
+    at the file's own name is not followed.
+    """
 
     name = "file.write"
-    version = 1
+    version = 2
     Params = WriteParams
-    requires = Requires((CHMOD, CHOWN))
+    requires = Requires((REALPATH, CHMOD, CHOWN))
     reports = frozenset({"bytes"})
 
     def describe(self, params: WriteParams) -> str:
@@ -157,27 +203,31 @@ class FileWrite(Primitive[WriteParams]):
         """The file."""
         return Effects(files=(params.path,))
 
-    def _there(self, node: Node, params: WriteParams) -> File | None:
-        """The file as it is, or None where nothing is; what a write may not touch is refused.
+    def _there(self, node: Node, params: WriteParams) -> tuple[str, File | None]:
+        """Where the write lands, and the file there as it is, or None where nothing is.
+
+        What a write may not touch is refused.
 
         Raises:
-            Refusal: ``file_not_found`` for a directory that is not there,
-                ``not_a_regular_file`` for a directory that is a link or a
-                path that holds no regular file, ``file_is_executable``.
+            Refusal: What `placed` refuses; ``file_not_found`` for a
+                directory that is none, ``not_a_regular_file`` for a
+                directory that has become a link or a path that holds no
+                regular file, ``file_is_executable``.
         """
-        above = node.kind(posixpath.dirname(params.path))
+        place = placed(node, params.path)
+        above = node.kind(posixpath.dirname(place))
         if above != "directory":
-            # A directory that is a link is named by where it leads, never through the link.
+            # Resolved a moment ago, and a link now: the target changed in between.
             raise Refusal("not_a_regular_file" if above == "symlink" else "file_not_found")
-        if not node.exists(params.path):
-            return None
-        there = node.read(params.path)
+        if not node.exists(place):
+            return place, None
+        there = node.read(place)
         if there.mode & EXECUTE:
             raise Refusal("file_is_executable")
-        return there
+        return place, there
 
     def _ready(self, node: Node, params: WriteParams) -> None:
-        there = self._there(node, params)
+        _, there = self._there(node, params)
         if (
             there is not None
             and there.content == params.content.encode()
@@ -189,12 +239,13 @@ class FileWrite(Primitive[WriteParams]):
 
     def _apply(self, node: Node, params: WriteParams) -> Facts:
         content = params.content.encode()
-        if self._there(node, params) is None:
+        place, there = self._there(node, params)
+        if there is None:
             mode = int(params.mode or "644", 8)
-            node.write(params.path, content, uid=params.uid or 0, gid=params.gid or 0, mode=mode)
+            node.write(place, content, uid=params.uid or 0, gid=params.gid or 0, mode=mode)
         else:
-            node.write(params.path, content)
-            own(node, params.path, params.mode, params.uid, params.gid)
+            node.write(place, content)
+            own(node, place, params.mode, params.uid, params.gid)
         return {"bytes": len(content)}
 
 
@@ -318,11 +369,19 @@ def read_text(node: Node, path: str) -> str:
 
 
 class FileMutate(Primitive[MutateParams]):
-    """``file.mutate``: edit a text file by lines; the file keeps its owner and mode."""
+    """``file.mutate``: edit a text file by lines; the file keeps its owner and mode.
+
+    The file is written only where the description of the node's system
+    lets a fault write. Its directory is resolved in the node, every
+    symbolic link in it followed, and the place the write lands must be
+    one of the node's fault write paths or lie below one. A symbolic link
+    at the file's own name is not followed.
+    """
 
     name = "file.mutate"
-    version = 1
+    version = 2
     Params = MutateParams
+    requires = Requires((REALPATH,))
     reports = frozenset({"bytes", "edits"})
 
     def describe(self, params: MutateParams) -> str:
@@ -334,19 +393,22 @@ class FileMutate(Primitive[MutateParams]):
         """The file."""
         return Effects(files=(params.path,))
 
-    def _result(self, node: Node, params: MutateParams) -> str:
-        before = read_text(node, params.path)
+    def _result(self, node: Node, params: MutateParams) -> tuple[str, str]:
+        """Where the write lands, and the file's text after the edits."""
+        place = placed(node, params.path)
+        before = read_text(node, place)
         result = edited(before, params.edits)
         if result == before:
             raise Refusal("already_in_that_state")
-        return result
+        return place, result
 
     def _ready(self, node: Node, params: MutateParams) -> None:
         self._result(node, params)
 
     def _apply(self, node: Node, params: MutateParams) -> Facts:
-        content = self._result(node, params).encode()
-        node.write(params.path, content)
+        place, result = self._result(node, params)
+        content = result.encode()
+        node.write(place, content)
         return {"bytes": len(content), "edits": len(params.edits)}
 
 

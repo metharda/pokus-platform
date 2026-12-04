@@ -79,8 +79,10 @@ A unit that requires the daemon and is started later starts it again; that no su
 
 Edit a text file by lines; the file keeps its owner and mode.
 
-- Version: 1.
-- Runs no program in the node.
+The file is written only where the description of the node's system lets a fault write. Its directory is resolved in the node, every symbolic link in it followed, and the place the write lands must be one of the node's fault write paths or lie below one. A symbolic link at the file's own name is not followed.
+
+- Version: 2.
+- Runs in the node: `realpath` (coreutils).
 - Reports: `bytes`, `edits`.
 
 | Parameter | Type | Required | Rule | Description |
@@ -107,8 +109,10 @@ An entry of `edits` is a mapping; its `edit` says which kind it is:
 
 Write a file, new or in place of what it held.
 
-- Version: 1.
-- Runs in the node: `chmod` (coreutils), `chown` (coreutils).
+The file is written only where the description of the node's system lets a fault write. Its directory is resolved in the node, every symbolic link in it followed, and the place the write lands must be one of the node's fault write paths or lie below one. A symbolic link at the file's own name is not followed.
+
+- Version: 2.
+- Runs in the node: `realpath` (coreutils), `chmod` (coreutils), `chown` (coreutils).
 - Reports: `bytes`.
 
 | Parameter | Type | Required | Rule | Description |
