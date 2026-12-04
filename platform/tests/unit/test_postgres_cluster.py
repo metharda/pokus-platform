@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 from potka_testing import postgres
 from potka_testing.postgres import (
+    RELAY,
     Server,
     check_major,
     find_bindir,
@@ -164,6 +165,32 @@ def test_a_server_at_an_address_is_reached_through_a_socket_that_passes_every_by
         assert not serving.is_alive()
     assert answered == [b"first", bytes(range(256)) * 4096]
     assert not base.exists()
+
+
+def test_a_connection_still_open_at_the_end_is_ended_and_no_thread_of_the_relay_is_left() -> None:
+    def relaying() -> list[threading.Thread]:
+        return [thread for thread in threading.enumerate() if thread.name == RELAY]
+
+    assert relaying() == []
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(10)
+        port = listener.getsockname()[1]
+        with (
+            socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client,
+            socket_directory(Server({"host": "127.0.0.1", "port": str(port)}, 18)) as directory,
+        ):
+            client.settimeout(10)
+            client.connect(str(Path(directory) / ".s.PGSQL.5432"))
+            taken, _ = listener.accept()
+            taken.settimeout(10)
+            client.sendall(b"a")
+            assert taken.recv(1) == b"a"
+            # The thread that takes connections, and one for each way of the one that is open.
+            assert len(relaying()) == 3
+        with taken:
+            # The server's side was ended at the block's end, though the client's was open.
+            assert taken.recv(1) == b""
+    assert relaying() == []
 
 
 def test_a_socket_whose_server_refuses_ends_the_connection() -> None:

@@ -36,7 +36,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import psycopg
 import pytest
@@ -241,8 +241,21 @@ def _pass_on(source: socket.socket, sink: socket.socket) -> None:
         sink.shutdown(socket.SHUT_WR)
 
 
-def _relay(listener: socket.socket, address: tuple[str, int], held: list[socket.socket]) -> None:
-    """Pass every connection LISTENER takes on to ADDRESS, until LISTENER is closed."""
+RELAY: Final = "potka-pg-relay"
+"""The name of every thread of a socket directory's relay."""
+
+
+def _relay(
+    listener: socket.socket,
+    address: tuple[str, int],
+    held: list[socket.socket],
+    passing: list[threading.Thread],
+) -> None:
+    """Pass every connection LISTENER takes on to ADDRESS, until LISTENER is closed.
+
+    The sockets of the connections are added to HELD and the threads that
+    pass their bytes on to PASSING: whoever closes LISTENER ends both.
+    """
     while True:
         try:
             near, _ = listener.accept()
@@ -256,7 +269,9 @@ def _relay(listener: socket.socket, address: tuple[str, int], held: list[socket.
         far.settimeout(None)
         held += [near, far]
         for source, sink in ((near, far), (far, near)):
-            threading.Thread(target=_pass_on, args=(source, sink), daemon=True).start()
+            thread = threading.Thread(target=_pass_on, args=(source, sink), name=RELAY, daemon=True)
+            passing.append(thread)
+            thread.start()
 
 
 @contextmanager
@@ -283,7 +298,9 @@ def socket_directory(server: Server) -> Iterator[str]:
     base = Path(tempfile.mkdtemp(prefix="potka-pg-"))
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     held: list[socket.socket] = []
-    relay = threading.Thread(target=_relay, args=(listener, address, held), daemon=True)
+    passing: list[threading.Thread] = []
+    taking = (listener, address, held, passing)
+    relay = threading.Thread(target=_relay, args=taking, name=RELAY, daemon=True)
     try:
         listener.bind(str(base / f".s.PGSQL.{PORT}"))
         listener.listen()
@@ -298,7 +315,12 @@ def socket_directory(server: Server) -> Iterator[str]:
         if relay.is_alive():
             relay.join(10)
         for sock in held:
+            # Nor does a blocked read: a connection still open is woken, and so ended.
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
             sock.close()
+        for thread in passing:
+            thread.join(10)
         shutil.rmtree(base, ignore_errors=True)
 
 
