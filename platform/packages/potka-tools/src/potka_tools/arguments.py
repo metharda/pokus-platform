@@ -30,6 +30,12 @@ form (defaults filled in, paths normal) and what each of them is in a
 command. An :class:`ArgumentError` names the argument and the rule and
 never a value: not the one given, and nothing of the context, so an error
 tells a model nothing that a successful call would not.
+
+A path is checked here as a text. What it is in a target (a link, and
+where the link leads) only the target can say: whoever carries a call out
+has the target resolve the path and holds the answer to the same rule
+(:func:`resolved`), so that the path a command is made of is the one the
+rule was applied to last.
 """
 
 from __future__ import annotations
@@ -45,7 +51,7 @@ import jsonschema
 from potka_tools.context import Context, NodeContext
 from potka_tools.registry import FORBIDDEN, NODES, Arg, Tool
 from potka_tools.template import standalone
-from potka_tools.values import below, is_text, normalize, refused, within
+from potka_tools.values import below, is_normal, is_text, normalize, refused, within
 
 ErrorCode = Literal[
     "not_an_object",
@@ -271,6 +277,19 @@ def _in_context(
             raise ArgumentError("not_in_context", name, "not one the run has for it")
 
 
+def _allowed(arg: Arg, node: NodeContext | None, normal: str) -> bool:
+    """Whether the normal path NORMAL is one the path argument ARG may be, on NODE."""
+    if refused(normal):
+        return False
+    if arg.within is not None:
+        return below(normal, arg.within)
+    if node is None:
+        return False
+    if arg.source == "context.node.patchable_paths":
+        return within(normal, node.patchable)
+    return within(normal, node.readable)
+
+
 def _paths(tool: Tool, args: dict[str, str | int], node: NodeContext | None) -> None:
     """Step 5: every path is made normal and is allowed; ARGS then holds the normal forms."""
     for name, arg in sorted(tool.args.items()):
@@ -279,16 +298,9 @@ def _paths(tool: Tool, args: dict[str, str | int], node: NodeContext | None) -> 
         normal = normalize(str(args[name]))
         if normal is None:
             raise ArgumentError("bad_form", name, _SAID["bad_form"])
-        if arg.within is not None:
-            allowed = below(normal, arg.within)
-        elif node is None:
-            allowed = False
-        elif arg.source == "context.node.patchable_paths":
-            allowed = within(normal, node.patchable)
-        else:
-            allowed = within(normal, node.readable)
-        # One refusal for both, so that an error does not say which it was.
-        if refused(normal) or not allowed:
+        # One refusal for a refused place and a place that is not allowed, so that an
+        # error does not say which it was.
+        if not _allowed(arg, node, normal):
             raise ArgumentError("path_not_allowed", name, "not a path this tool may be given")
         args[name] = normal
 
@@ -357,6 +369,51 @@ def check(tool: Tool, args: object, context: Context) -> Call:
         MappingProxyType(checked),
         MappingProxyType(values),
     )
+
+
+def path_arguments(tool: Tool) -> tuple[str, ...]:
+    """The names of TOOL's arguments that are paths, sorted."""
+    return tuple(sorted(name for name, arg in tool.args.items() if arg.type == "path"))
+
+
+def resolved(call: Call, context: Context, argument: str, path: str) -> Call:
+    """CALL with its path ARGUMENT as a target resolved it, held to the argument's rule.
+
+    The rule is the one `check` held the argument to: printable ASCII in
+    its normal form, in a place the tool may be given on the call's node,
+    never in ``/dev``, ``/proc`` or ``/sys``. PATH is not made normal
+    here: what a target resolved is normal, and a path that is not is
+    refused.
+
+    Args:
+        call: A checked call.
+        context: The run's nodes, as `check` was given them.
+        argument: The name of one of the tool's path arguments.
+        path: What the target answered for the path, or for a part of
+            it with the rest as it was asked.
+
+    Returns:
+        The call with PATH as what the argument is in a command. Its
+        ``args`` are the ones that were checked and decided: it is the
+        same call.
+
+    Raises:
+        ArgumentError: ``path_not_allowed``: PATH does not pass the rule.
+        ValueError: ARGUMENT is no path argument of the call's tool, or
+            the call's node is none of CONTEXT: a caller's mistake.
+    """
+    arg = call.tool.args.get(argument)
+    if arg is None or arg.type != "path":
+        raise ValueError("not a path argument of the call's tool")
+    node = None if call.node is None else context.node(call.node)
+    if call.node is not None and node is None:
+        raise ValueError("the call's node is none of the context")
+    # The argument's own rules first: what is no text of its form is not looked at further.
+    if arg.problem(path) is not None or not is_normal(path) or not _allowed(arg, node, path):
+        raise ArgumentError("path_not_allowed", argument, "not a path this tool may be given")
+    values = {**call.values, argument: path}
+    _alone(call.tool, values)
+    return Call(call.tool, call.node, call.args, MappingProxyType(values))
 
 
 def check_meta(tool: Tool, meta: object) -> Meta | None:

@@ -31,8 +31,11 @@ from potka_tools.arguments import (
     argument_schema,
     check,
     check_meta,
+    path_arguments,
+    resolved,
 )
 from potka_tools.context import Context
+from potka_tools.render import render
 
 CONTEXT = context()
 RESTART = tool(restart_service())
@@ -553,6 +556,131 @@ def test_a_path_that_passes_is_normal_allowed_and_outside_the_refused_roots(
         assert values.within(normal, node.readable)
     else:
         assert values.below(normal, ("/tmp", "/var/tmp", "/var/cache"))  # noqa: S108
+
+
+# A path as a target resolved it.
+
+
+def test_a_resolved_path_takes_the_asked_path_s_place_in_the_command_and_nowhere_else() -> None:
+    asked = check(REMOVE, {"node": "web", "path": "/tmp/link/a"}, CONTEXT)  # noqa: S108
+    acting = resolved(asked, CONTEXT, "path", "/var/cache/app/a")
+    # The same call: what was checked and decided is unchanged, and so is what was asked.
+    assert (acting.tool, acting.node, acting.args) == (asked.tool, asked.node, asked.args)
+    assert asked.values["path"] == "/tmp/link/a"  # noqa: S108
+    assert acting.values == {"path": "/var/cache/app/a"}
+    made, was = render(acting), render(asked)
+    assert made is not None and was is not None
+    assert made.argv[:-1] == was.argv[:-1] and made.argv[-1] == "/var/cache/app/a"
+    with pytest.raises(TypeError):
+        acting.values["path"] = "/etc/shadow"  # type: ignore[index]
+    # A path that resolves to itself is the call as it was.
+    assert resolved(asked, CONTEXT, "path", "/tmp/link/a") == asked  # noqa: S108
+    assert path_arguments(REMOVE) == ("path",) and path_arguments(RESTART) == ()
+    assert path_arguments(PATCH) == ("path",) and path_arguments(NODES) == ()
+
+
+@pytest.mark.parametrize(
+    ("used", "asked", "answer"),
+    [
+        # Out of the places the tool may be given: a link's target elsewhere.
+        (READ, "/etc/nginx/link", "/etc/shadow"),
+        (READ, "/etc/nginx/link", "/etc/nginx2/a"),
+        (READ, "/etc/nginx/link", "/etc"),
+        (PATCH, "/srv/conf/link", "/etc/nginx/nginx.conf"),
+        (PATCH, "/srv/conf/link", "/srv/webapp/app.py"),
+        (REMOVE, "/var/cache/link", "/etc/passwd"),
+        (REMOVE, "/var/cache/link", "/var/lib/app/a"),
+        # A root of a tool whose path lies below fixed roots is not below itself.
+        (REMOVE, "/var/cache/link", "/var/cache"),
+        # The refused roots, whatever the context allows.
+        (READ, "/etc/nginx/link", "/proc/1/environ"),
+        (READ, "/etc/nginx/link", "/dev/null"),
+        (READ, "/etc/nginx/link", "/sys/fs/cgroup"),
+        (READ, "/etc/nginx/link", "/dev"),
+        # No path in its normal form: none that a target resolved.
+        (READ, "/etc/nginx/link", "/etc/nginx/../shadow"),
+        (READ, "/etc/nginx/link", "/etc/nginx/a/"),
+        (READ, "/etc/nginx/link", "/etc//nginx/a"),
+        (READ, "/etc/nginx/link", "/etc/nginx/./a"),
+        (READ, "/etc/nginx/link", "/"),
+        (READ, "/etc/nginx/link", ""),
+        (READ, "/etc/nginx/link", "etc/nginx/a"),
+        (READ, "/etc/nginx/link", "/etc/nginx/" + "x" * 256),
+        # Not printable ASCII: a name no argument could have given.
+        (READ, "/etc/nginx/link", "/etc/nginx/a\nb"),
+        (READ, "/etc/nginx/link", "/etc/nginx/a\x00"),
+        (READ, "/etc/nginx/link", "/etc/nginx/\u00e9"),
+        (READ, "/etc/nginx/link", "/etc/nginx/a\x7f"),
+        # No text at all.
+        (READ, "/etc/nginx/link", None),
+        (READ, "/etc/nginx/link", b"/etc/nginx/a"),
+        (READ, "/etc/nginx/link", 7),
+    ],
+)
+def test_a_resolved_path_that_does_not_pass_the_argument_s_rule_is_refused(
+    used: Any, asked: str, answer: Any
+) -> None:
+    args = {"node": "web", "path": asked} | ({"diff": "x"} if used is PATCH else {})
+    call = check(used, args, WIDE)
+    with pytest.raises(ArgumentError) as raised:
+        resolved(call, WIDE, "path", answer)
+    assert (raised.value.code, raised.value.argument) == ("path_not_allowed", "path")
+    # The refusal says nothing of what the target answered.
+    assert str(raised.value) == "path: not a path this tool may be given"
+
+
+def test_a_resolved_path_is_held_to_the_call_s_own_node_and_its_own_argument() -> None:
+    there = check(READ, {"node": "db", "path": "/var/lib/postgresql/16/main/log/a"}, CONTEXT)
+    # What the web node may read is not what the database node may.
+    with pytest.raises(ArgumentError, match=r"^path: not a path this tool may be given$"):
+        resolved(there, CONTEXT, "path", "/etc/nginx/nginx.conf")
+    kept = resolved(there, CONTEXT, "path", "/var/lib/postgresql/16/main/log/b")
+    assert kept.values["path"] == "/var/lib/postgresql/16/main/log/b"
+    # A patch's path is held to what may be patched, though more may be read.
+    patch = check(PATCH, {"node": "web", "path": "/srv/conf/a", "diff": "x"}, CONTEXT)
+    assert resolved(patch, CONTEXT, "path", "/srv/conf/b").values["path"] == "/srv/conf/b"
+    with pytest.raises(ArgumentError, match=r"^path: not a path this tool may be given$"):
+        resolved(patch, CONTEXT, "path", "/etc/nginx/nginx.conf")
+    # A caller's mistakes are none of a model's: another argument, a node of another run.
+    for argument in ("node", "diff", "nothing"):
+        with pytest.raises(ValueError, match=r"^not a path argument of the call's tool$"):
+            resolved(patch, CONTEXT, argument, "/srv/conf/b")
+    alone = Context.model_validate_json(
+        json.dumps({"nodes": [json.loads(CONTEXT.model_dump_json())["nodes"][0]]}), strict=True
+    )
+    with pytest.raises(ValueError, match=r"^the call's node is none of the context$"):
+        resolved(there, alone, "path", "/var/lib/postgresql/16/main/log/b")
+
+
+@given(
+    parts=PARTS,
+    final=st.booleans(),
+    used=st.sampled_from([READ, REMOVE]),
+    asked=st.sampled_from(["/etc/nginx/a", "/tmp/a", "/var/cache/a/b"]),  # noqa: S108
+)
+def test_a_resolved_path_that_passes_is_one_the_argument_could_have_been_given(
+    parts: list[str], final: bool, used: Any, asked: str
+) -> None:
+    try:
+        call = check(used, {"node": "web", "path": asked}, WIDE)
+    except ArgumentError:
+        return
+    path = "/" + "/".join(parts) + ("/" if final else "")
+    try:
+        acting = resolved(call, WIDE, "path", path)
+    except ArgumentError as error:
+        assert (error.code, error.argument) == ("path_not_allowed", "path")
+        # Refused here, it is refused as an argument, or it is not in its normal form.
+        try:
+            given_as = check(used, {"node": "web", "path": path}, WIDE).args["path"]
+        except ArgumentError:
+            return
+        assert given_as != path
+        return
+    # What passes here passes as an argument, as it is.
+    assert check(used, {"node": "web", "path": path}, WIDE).values["path"] == path
+    assert acting.values["path"] == path and acting.args == call.args
+    assert not values.refused(path) and path.split("/")[1] not in ("dev", "proc", "sys")
 
 
 @pytest.mark.parametrize(
