@@ -52,7 +52,8 @@ from potka_tools.registry import load_registry
 
 from potka_executor.app import Executor, applications
 from potka_executor.execute import InTarget
-from potka_executor.handlers import HANDLERS
+from potka_executor.files import Files
+from potka_executor.handlers import handlers
 from potka_executor.opa import Opa
 from potka_executor.orchestrator import Orchestrator, connected
 from potka_executor.pipeline import Pipeline
@@ -170,7 +171,7 @@ def build() -> Built:
         opa=opa,
         records=records,
         orchestrator=client,
-        handlers=HANDLERS,
+        handlers=handlers(Files(incus, threads=threads)),
         commands=InTarget(
             incus,
             artifact_cap_bytes=settings.artifact_cap_bytes,

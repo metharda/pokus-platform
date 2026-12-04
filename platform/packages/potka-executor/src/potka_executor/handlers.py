@@ -15,6 +15,7 @@ from typing import Any, Final
 from potka_tools.arguments import Call
 from potka_tools.context import Context, NodeContext
 
+from potka_executor.files import READS, Files
 from potka_executor.outputs import Stream
 from potka_executor.pipeline import Done, Handler, Permit
 
@@ -55,4 +56,9 @@ async def list_nodes(permit: Permit, call: Call) -> Done:
 
 
 HANDLERS: Final[Mapping[str, Handler]] = MappingProxyType({"list_nodes": list_nodes})
-"""The handlers this executor has, by the name a tool gives."""
+"""The handlers that need nothing of a target, by the name a tool gives."""
+
+
+def handlers(files: Files) -> Mapping[str, Handler]:
+    """The handlers of an executor that reads its targets' files through FILES."""
+    return MappingProxyType({**HANDLERS, READS: files.read})

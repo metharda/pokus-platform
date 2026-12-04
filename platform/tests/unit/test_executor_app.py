@@ -24,7 +24,8 @@ from hypothesis import strategies as st
 from potka_core.server import PEER
 from potka_executor.app import AgentCall, Probe, Probed, read
 from potka_executor.errors import Detail, Failure, Refused, Word
-from potka_executor.handlers import nodes_text
+from potka_executor.files import Files
+from potka_executor.handlers import handlers, nodes_text
 from potka_executor.release import Release
 from potka_executor.results import Result
 from potka_executor.sessions import context_of
@@ -1532,6 +1533,41 @@ async def test_a_call_runs_its_command_in_the_instance_of_the_node_it_names(
             assert (await service.agent.post("/tool-calls", content=probe)).json()["status"] == "ok"
             assert len(lab.ran(PROBE_CLIENT)) == 1 and lab.ran(INSTANCES["web"]) == []
             assert service.made.counts() == (2, 2, 2)
+
+
+async def test_a_file_s_text_is_the_result_of_the_tool_that_reads_one_and_a_link_out_gives_none(
+    migrated_database: Database, opa_server: str
+) -> None:
+    site = b"server { listen 80; }\n"
+    with targets() as lab:
+        inside = lab.fake.instance("bench", INSTANCES["web"]).inside
+        inside.mkdir("/etc/nginx/conf.d")
+        inside.write("/etc/nginx/conf.d/site.conf", site)
+        inside.mkdir("/etc/ssl/private")
+        inside.write("/etc/ssl/private/server.key", b"S3cret\n")
+        inside.link("/etc/nginx/key", "/etc/ssl/private/server.key")
+        reads = handlers(Files(lab.client))
+        offered = served(migrated_database, opa_server, commands=lab.runner(), handlers=reads)
+        async with offered as service:
+            assert await service.executor.started()
+            offer = target(tools=[*TOOLS, "read_file"])
+            assert (await service.api.post("/targets", content=offer)).status_code == 201
+            call = agent_call("read_file", {"node": "web", "path": "/etc/nginx/conf.d/site.conf"})
+            answer = await service.agent.post("/tool-calls", content=call)
+            result = answer.json()
+            assert (answer.status_code, result["status"], result["error"]) == (200, "ok", None)
+            assert (result["stdout"], result["stderr"]) == (site.decode(), "")
+            assert (result["exit_code"], result["truncated"]) == (None, False)
+            out = agent_call("read_file", {"node": "web", "path": "/etc/nginx/key"}, ident="call-2")
+            refused = await service.agent.post("/tool-calls", content=out)
+            told = refused.json()
+            assert (refused.status_code, told["status"], told["stdout"]) == (200, "error", "")
+            assert told["error"]["code"] == "link_outside"
+            assert "S3cret" not in refused.text and "ssl" not in refused.text
+            # The node resolved each path; the file was read by no command.
+            asked = [ran.argv[3:5] for ran in lab.ran(INSTANCES["web"])]
+            assert asked == [("realpath", "-e"), ("realpath", "-e"), ("realpath", "-m")]
+            assert service.made.counts() == (2, 2, 4)
 
 
 async def test_a_target_that_is_unusable_closes_its_run_and_no_other(

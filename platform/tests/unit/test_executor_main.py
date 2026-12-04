@@ -222,6 +222,12 @@ def test_the_service_is_built_from_a_host_s_files(host: Path) -> None:
     # What is closed at the stop: the policy engine's client, Incus's, the database's.
     closed = [(type(close.__self__).__name__, close.__name__) for close in built.closing]  # type: ignore[attr-defined]
     assert closed == [("Opa", "close"), ("Incus", "close"), ("Engine", "dispose")]
+    # The handlers it carries out; a file is read through that Incus client, in the threads.
+    carried: Any = built.executor._pipeline._handlers
+    assert sorted(carried) == ["list_nodes", "read_file"]
+    files = carried["read_file"].__self__
+    assert files._client is built.closing[1].__self__  # type: ignore[attr-defined]
+    assert files._threads is built.threads
     # Another start is another boot.
     other = build()
     assert other.executor.boot != built.executor.boot
