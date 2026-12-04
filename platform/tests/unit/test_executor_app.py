@@ -46,6 +46,12 @@ from potka_testing.registrations import (
     registered,
     registration,
 )
+from potka_testing.suites import (
+    SESSION_ENDED,
+    SESSION_ENDS,
+    SESSION_OF_A_CLOSED_RUN,
+    SESSION_OF_NO_RUN,
+)
 
 pytestmark = pytest.mark.anyio
 TOOLS = (
@@ -1556,6 +1562,32 @@ async def test_a_target_that_is_unusable_closes_its_run_and_no_other(
             answer = await service.agent.post("/tool-calls", content=theirs)
             assert answer.json()["status"] == "ok"
             assert [row["run_id"] for row in service.made.rows("tool_calls")] == [RUN, OTHER_RUN]
+            # The end of its session is not confirmed, asked for once or again: a command
+            # may still run in the target. The session is ended all the same.
+            ends = []
+            for _ in range(2):
+                ended = await service.api.delete(f"/targets/{RUN}/session")
+                assert (ended.status_code, ended.content) == SESSION_OF_A_CLOSED_RUN[:2]
+                ends.append(ended)
+            third = agent_call("list_nodes", {}, ident="call-3")
+            assert said(await service.agent.post("/tool-calls", content=third)) == (
+                404,
+                {"detail": "unknown_session"},
+            )
+            assert said(await service.api.post("/tool-calls", content=own)) == unusable
+            assert service.failures() == [{"run_id": RUN, "failure": "target_unusable"}]
+            # The other run's session ends as any does.
+            ended = await service.api.delete(f"/targets/{OTHER_RUN}/session")
+            assert (ended.status_code, ended.content) == SESSION_ENDED[:2]
+            ends.append(ended)
             # Its end is asked for as any run's.
             assert (await service.api.delete(f"/targets/{RUN}")).status_code == 204
             assert len(service.made.sessions) == 1
+            gone = await service.api.delete(f"/targets/{RUN}/session")
+            assert (gone.status_code, gone.content) == SESSION_OF_NO_RUN[:2]
+            ends.append(gone)
+            # Each answer the suite names is one the service gave here, and only the 204
+            # confirms.
+            given = {(end.status_code, end.content) for end in ends}
+            assert given == {(end.status, end.body) for end in SESSION_ENDS}
+            assert [end.status for end in SESSION_ENDS if end.confirmed] == [204]

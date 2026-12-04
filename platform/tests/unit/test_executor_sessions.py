@@ -926,6 +926,49 @@ async def test_a_session_ended_twice_at_once_is_confirmed_twice_and_only_at_the_
     await soon(asyncio.gather(*both))
 
 
+async def test_the_session_s_end_of_a_closed_run_ends_the_session_and_is_not_confirmed() -> None:
+    held, run = one_run()
+    held.finish(held.begin(AGENT, TOKEN, "call-1"))
+    run.unusable = True
+    # Asked for again, it is the same: a closed run stays closed.
+    for _ in range(2):
+        with pytest.raises(Failure) as raised:
+            await soon(held.end_session(RUN))
+        assert (raised.value.failure, raised.value.status) == ("target_unusable", 503)
+        # Ended all the same.
+        assert not run.session_open and run.session_ended.is_set()
+    # The run's end is asked for as any run's, and forgets it.
+    await soon(held.end_run(RUN))
+    assert len(held) == 0
+
+
+async def test_a_call_in_flight_that_closes_its_run_leaves_the_session_s_end_unconfirmed() -> None:
+    held, run = one_run()
+    in_flight = held.begin(AGENT, TOKEN, "call-1")
+    ending = asyncio.ensure_future(held.end_session(RUN))
+    await settle()
+    assert not ending.done()
+    # The call ends by closing its run, as a command that outlives its wait does.
+    run.unusable = True
+    held.finish(in_flight)
+    await settle()
+    assert ending.done()
+    with pytest.raises(Failure, match=r"^target_unusable$"):
+        ending.result()
+
+
+async def test_a_run_closed_after_its_session_s_end_was_confirmed_answers_as_a_closed_run() -> None:
+    held, run = one_run()
+    await soon(held.end_session(RUN))
+    # A call of the orchestrator's own closes the run, as evidence is gathered.
+    own = held.begin(ORCHESTRATOR, RUN, "own-1")
+    run.unusable = True
+    held.finish(own)
+    with pytest.raises(Failure, match=r"^target_unusable$"):
+        await soon(held.end_session(RUN))
+    assert not run.session_open
+
+
 async def test_the_session_of_no_run_cannot_be_ended() -> None:
     held, run = one_run()
     for name in (OTHER_RUN, TOKEN, ""):

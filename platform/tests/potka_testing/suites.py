@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 from collections.abc import Awaitable, Callable
-from typing import Any, Final, Protocol
+from typing import Any, Final, NamedTuple, Protocol
 
 from potka_core.events import Event
 from potka_executor.orchestrator import (
@@ -199,3 +199,44 @@ EVENTS: Final[tuple[Check, ...]] = (
     an_event_is_taken_as_it_was_sent,
     an_event_s_id_is_taken_once,
 )
+
+
+# The end of an agent's session, as the executor answers it. The orchestrator's client
+# is held to these: it goes on to verify a run only on the one that confirms.
+
+
+class SessionEnd(NamedTuple):
+    """An answer to the end of an agent's session.
+
+    Attributes:
+        status: The answer's status.
+        body: The answer's body, byte for byte.
+        confirmed: Whether nothing of the agent's is in flight in the
+            run's targets, so that what is measured next is not the
+            agent's doing.
+    """
+
+    status: int
+    body: bytes
+    confirmed: bool
+
+
+SESSION_ENDED: Final = SessionEnd(204, b"", confirmed=True)
+SESSION_OF_A_CLOSED_RUN: Final = SessionEnd(503, b'{"failure":"target_unusable"}', confirmed=False)
+"""The session is ended; a command may still run in a target, and the run is invalid.
+
+The answer of a closed run whenever its session's end is asked for: after
+an end that was confirmed, too, when a call of the orchestrator's own has
+closed the run since.
+"""
+SESSION_OF_NO_RUN: Final = SessionEnd(404, b'{"detail":"unknown_run"}', confirmed=False)
+SESSION_ENDS: Final[tuple[SessionEnd, ...]] = (
+    SESSION_ENDED,
+    SESSION_OF_A_CLOSED_RUN,
+    SESSION_OF_NO_RUN,
+)
+"""The answers the executor has for a session's end while it serves.
+
+Not among them: what a service answers at its stop, and to an error of
+its own.
+"""

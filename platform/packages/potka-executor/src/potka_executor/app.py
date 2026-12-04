@@ -406,8 +406,18 @@ class Executor:
         self._sessions.diagnosed(run_id, said)
 
     async def end_session(self, run_id: str) -> None:
-        """End the agent's session of a run; back when nothing of the agent's is in flight."""
-        await self._sessions.end_session(run_id)
+        """End the agent's session of a run; back when nothing of the agent's is in flight.
+
+        Raises:
+            Failure: ``target_unusable``: the run was closed; its session is
+                ended, and the end is not confirmed (`Sessions.end_session`).
+        """
+        try:
+            await self._sessions.end_session(run_id)
+        except Failure:
+            with log_context(run_id=run_id):
+                log.warning("the agent's session of a closed run has ended, not confirmed")
+            raise
         with log_context(run_id=run_id):
             log.info("the agent's session of a run has ended")
 

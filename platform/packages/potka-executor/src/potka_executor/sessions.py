@@ -395,11 +395,20 @@ class Sessions:
 
         Raises:
             Refused: ``unknown_run``: no such run.
+            Failure: ``target_unusable``: the run was closed. Its session is
+                ended like any other, and the end is not confirmed: what
+                closed the run may have left a command running in a target,
+                which the executor no longer waits for. Asked for again
+                after an end that was confirmed, a run closed since
+                answers so, too.
         """
         run = self._known(run_id)
         run.session_open = False
         run.session_ended.set()
         await run.idle(AGENT)
+        # Looked at after the wait: the call that was in flight may be what closed the run.
+        if run.unusable:
+            raise Failure("target_unusable")
 
     async def end_run(self, run_id: str) -> None:
         """End a run: refuse its new calls at once, wait for the one in flight, forget the run.
