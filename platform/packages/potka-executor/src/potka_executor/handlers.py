@@ -19,6 +19,11 @@ from potka_executor.files import READS, Files
 from potka_executor.outputs import Stream
 from potka_executor.patch import PATCHES, Patches
 from potka_executor.pipeline import Ask, Done, Handler, Permit
+from potka_executor.queries import LOGS, METRICS, Queries
+
+APART: Final = frozenset({"list_nodes", LOGS, METRICS})
+"""The handlers whose work touches no instance: they answer from the run's
+registration, or from what was collected of the run."""
 
 
 def _node(node: NodeContext) -> dict[str, Any]:
@@ -60,6 +65,7 @@ HANDLERS: Final[Mapping[str, Handler]] = MappingProxyType({"list_nodes": list_no
 """The handlers that need nothing of a target, by the name a tool gives."""
 
 
-def handlers(files: Files, patches: Patches) -> Mapping[str, Handler]:
-    """The handlers of an executor that reads files through FILES and patches through PATCHES."""
-    return MappingProxyType({**HANDLERS, READS: files.read, PATCHES: patches.patch})
+def handlers(files: Files, patches: Patches, queries: Queries) -> Mapping[str, Handler]:
+    """An executor's handlers: FILES reads, PATCHES patches, QUERIES asks what was collected."""
+    own = {READS: files.read, PATCHES: patches.patch, LOGS: queries.logs, METRICS: queries.metrics}
+    return MappingProxyType({**HANDLERS, **own})

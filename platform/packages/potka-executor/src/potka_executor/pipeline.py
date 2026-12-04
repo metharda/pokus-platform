@@ -23,7 +23,9 @@ Every call that names a run whose session is open takes the same way:
    are the executor's own: each has a row of its own, like everything
    that is started in a target. So has a command that a handler has the
    call's node run for its work, a path's validator: the handler asks
-   for it here, and it is started here.
+   for it here, and it is started here. A handler whose work touches no
+   instance, though its call names a node, is told apart: its row names
+   no instance, and it has no node to ask.
 7. What was carried out is **recorded**: its outputs as artifacts first,
    then its row, written once.
 8. The orchestrator is sent the call's **event**, and the caller the
@@ -44,7 +46,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Final, Literal, Protocol, cast, get_args
@@ -554,6 +556,7 @@ class Pipeline:
         handlers: Mapping[str, Handler],
         commands: Commands,
         approval_grace_s: float,
+        apart: Collection[str] = (),
         build_input: Callable[..., dict[str, Any]] = policy_input,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
@@ -567,6 +570,8 @@ class Pipeline:
             orchestrator: The client of the orchestrator.
             handlers: The handlers by the name a tool gives.
             commands: What runs a tool's command.
+            apart: The names of the handlers whose work touches no
+                instance, whatever node their call names.
             approval_grace_s: The seconds an approval's answer is waited
                 for beyond the run's own approval timeout.
             build_input: What makes the policy input.
@@ -578,6 +583,7 @@ class Pipeline:
         self._records: Final = records
         self._orchestrator: Final = orchestrator
         self._handlers: Final = handlers
+        self._apart: Final = frozenset(apart)
         self._commands: Final = commands
         self._grace_s: Final = approval_grace_s
         self._build_input: Final = build_input
@@ -853,6 +859,9 @@ class Pipeline:
             start = partial(self._commands, permit, call, instance)
         else:
             handler = self._handlers[call.tool.handler or ""]
+            if call.tool.handler in self._apart:
+                # Its work is done outside the targets: no instance is its row's or its helper's.
+                instance = node = ""
             work = _Work(call.node or "", instance, (), call.tool.max_output_bytes or 1)
             start = partial(handler, permit, call, partial(self._helped, permit, node))
         done, took = await self._started(permit, work, start, command is not None)
@@ -931,7 +940,12 @@ class Pipeline:
         Raises:
             Failure: It did not run to an end of its own, or what it
                 came to was not recorded: its row says what is known.
+            NoPermit: The handler has no node to ask: its call names
+                none, or its work touches no instance. Nothing is
+                started, and nothing is recorded of what did not run.
         """
+        if not instance:
+            raise NoPermit("not_allowed")
         work = _Work(permit.call.node or "", instance, helper.argv, helper.keep)
         start = partial(self._commands.helper, permit, helper, instance)
         done, took = await self._started(permit, work, start, command=True)

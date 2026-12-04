@@ -43,6 +43,7 @@ Status = Literal[
     "output_lost",
     "incus_unavailable",
     "artifact_unavailable",
+    "telemetry_unavailable",
 ]
 """How what ran ended: a result's status, or the failure that ended it."""
 

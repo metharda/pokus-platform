@@ -45,6 +45,8 @@ class ExecutorSettings(Settings):
     """The seconds the orchestrator has to take an artifact or an event."""
     validator_timeout_s: Annotated[int, Field(ge=1, le=300)] = 30
     """The seconds the check of a patched file has before it is ended."""
+    telemetry_timeout_s: Annotated[int, Field(ge=1, le=300)] = 30
+    """The seconds the query proxy has for its whole answer to a query."""
     command_threads: Annotated[int, Field(ge=1, le=1024)] = 32
     """How many commands wait for their end at once, each in a thread of
     its own kind; a run has one at a time, and a command beyond this

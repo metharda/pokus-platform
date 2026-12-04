@@ -1134,7 +1134,12 @@ async def test_an_artifact_that_is_not_taken_stays_the_failure_though_the_row_is
 
 @pytest.mark.parametrize(
     ("word", "closes"),
-    [("target_unusable", True), ("incus_unavailable", False), ("output_lost", False)],
+    [
+        ("target_unusable", True),
+        ("incus_unavailable", False),
+        ("output_lost", False),
+        ("telemetry_unavailable", False),
+    ],
 )
 async def test_work_that_ends_as_a_failure_has_its_row_and_a_target_that_is_unusable_closes_the_run(
     made: Rig, word: str, closes: bool
@@ -1183,9 +1188,7 @@ async def test_a_failure_whose_event_is_not_taken_is_still_that_failure(made: Ri
     assert made.rows("executions")[0]["status"] == "output_lost" and made.fake.taken == []
 
 
-@pytest.mark.parametrize(
-    "word", ["telemetry_unavailable", "database_unavailable", "events_unavailable"]
-)
+@pytest.mark.parametrize("word", ["database_unavailable", "events_unavailable"])
 async def test_work_that_ends_as_a_failure_no_row_can_say_closes_the_run_and_has_its_row(
     made: Rig, caplog: pytest.LogCaptureFixture, word: str
 ) -> None:

@@ -26,7 +26,7 @@ import threading
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import httpx
 from potka_core.client import BASE_URL, async_client
@@ -42,6 +42,7 @@ from potka_executor.handlers import handlers
 from potka_executor.orchestrator import Orchestrator
 from potka_executor.patch import Patches
 from potka_executor.pipeline import Handler
+from potka_executor.queries import Queries, connected
 from potka_executor.release import Release
 from potka_incus import client as incus
 from potka_incus.fake import URL, FakeIncus
@@ -141,8 +142,16 @@ class Targets:
         return InTarget(self.client, artifact_cap_bytes=CAP, count_limit_bytes=COUNT, grace_s=GRACE)
 
 
+NO_PROXY: Final = "/nonexistent/query.sock"
+"""Where no query proxy listens: a query through it has no answer."""
+
+
 def carried(
-    reader: Any, writer: Any = None, *, validator_timeout_s: int = 30
+    reader: Any,
+    writer: Any = None,
+    *,
+    validator_timeout_s: int = 30,
+    queries: Queries | None = None,
 ) -> Callable[[Orchestrator], Mapping[str, Handler]]:
     """What makes a service's handlers for a pipeline of the tests, of the pipeline's orchestrator.
 
@@ -151,7 +160,10 @@ def carried(
         writer: The one the tool that patches a file reads and writes
             through; READER without one.
         validator_timeout_s: The seconds a path's validator has.
+        queries: What asks the query proxy; without one, an asker of a
+            socket where nothing listens.
     """
+    asks = Queries(connected(NO_PROXY, 1), timeout_s=1) if queries is None else queries
 
     def made(orchestrator: Orchestrator) -> Mapping[str, Handler]:
         patches = Patches(
@@ -159,7 +171,7 @@ def carried(
             orchestrator.artifact,
             validator_timeout_s=validator_timeout_s,
         )
-        return handlers(Files(reader), patches)
+        return handlers(Files(reader), patches, asks)
 
     return made
 

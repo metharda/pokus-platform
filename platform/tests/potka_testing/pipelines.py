@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import tempfile
-from collections.abc import AsyncIterator, Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,7 +23,7 @@ from potka_db.connection import engine
 from potka_executor import paths
 from potka_executor.bundle import bundle_hash
 from potka_executor.errors import Failure
-from potka_executor.handlers import HANDLERS
+from potka_executor.handlers import APART, HANDLERS
 from potka_executor.opa import Opa
 from potka_executor.orchestrator import Orchestrator
 from potka_executor.outputs import Stream
@@ -212,6 +212,7 @@ async def rig(
     build_input: Callable[..., dict[str, Any]] = policy_input,
     clock: Callable[[], float] | None = None,
     commands: Commands | None = None,
+    apart: Collection[str] = APART,
     register: bool = True,
     **registration: Any,
 ) -> AsyncIterator[Rig]:
@@ -228,6 +229,7 @@ async def rig(
         build_input: What makes the policy input.
         clock: The pipeline's clock; the system's without one.
         commands: What runs a command; the stand-in without one.
+        apart: The handlers whose work touches no instance.
         register: Whether the run is registered here; a test of the
             service registers it as the orchestrator does.
         **registration: Changes to the run's registration.
@@ -269,6 +271,7 @@ async def rig(
                 handlers={name: seen(handler, handled) for name, handler in given.items()},
                 commands=runner if commands is None else commands,
                 approval_grace_s=0.3,
+                apart=apart,
                 build_input=build_input,
                 **times,
             )

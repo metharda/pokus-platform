@@ -18,14 +18,16 @@ from potka_executor.handlers import HANDLERS, handlers, list_nodes
 from potka_executor.patch import PATCHES, Patches
 from potka_executor.pipeline import Done, NoPermit, Permit, Recorded
 from potka_executor.policy import Decision
+from potka_executor.queries import Queries, connected
 from potka_executor.sessions import Diagnosed
 from potka_incus import client as incus
 from potka_testing.contract import Database
-from potka_testing.executor import Targets, carried, targets
+from potka_testing.executor import NO_PROXY, Targets, carried, targets
 from potka_testing.opa import BUNDLE
 from potka_testing.pipelines import Rig, rig, unasked
 from potka_testing.registrations import INSTANCES, REGISTRY, RUN, TOKEN
 from potka_tools.arguments import Call, check, resolved
+from potka_tools.registry import HANDLERS as HANDLED
 from potka_tools.registry import Tool
 
 pytestmark = pytest.mark.anyio
@@ -183,7 +185,7 @@ def test_any_text_without_a_nul_is_text_and_none_with_one(text: str) -> None:
     assert is_text(content) is ("\x00" not in text)
 
 
-def test_the_handlers_of_an_executor_with_targets_are_the_three_and_cannot_be_changed(
+def test_the_handlers_of_an_executor_with_targets_are_its_tools_own_and_cannot_be_changed(
     lab: Targets,
 ) -> None:
     async def keep(content: bytes) -> str:
@@ -191,14 +193,27 @@ def test_the_handlers_of_an_executor_with_targets_are_the_three_and_cannot_be_ch
 
     files = Files(lab.client)
     patches = Patches(lab.client, keep, validator_timeout_s=30)
-    with_files = handlers(files, patches)
-    assert sorted(with_files) == ["apply_config_patch", "list_nodes", "read_file"]
+    queries = Queries(connected(NO_PROXY, 1), timeout_s=1)
+    with_files = handlers(files, patches, queries)
+    assert sorted(with_files) == [
+        "apply_config_patch",
+        "list_nodes",
+        "query_logs",
+        "query_metrics",
+        "read_file",
+    ]
+    assert (with_files["query_logs"], with_files["query_metrics"]) == (
+        queries.logs,
+        queries.metrics,
+    )
+    # Every handler the registry's tools name is one of them, and no other is.
+    assert set(with_files) == set(HANDLED) == {tool.handler for tool in REGISTRY.tools} - {None}
     assert (READS, PATCHES) == ("read_file", "apply_config_patch")
     assert with_files["list_nodes"] is list_nodes and with_files["read_file"] == files.read
     assert with_files["apply_config_patch"] == patches.patch
     assert sorted(HANDLERS) == ["list_nodes"]
     with pytest.raises(TypeError):
-        with_files["query_logs"] = list_nodes  # type: ignore[index]
+        with_files["http_probe"] = list_nodes  # type: ignore[index]
     # The registry's tool is one the handler reads for: one path, a number of bytes shown.
     assert (of("read_file").handler, of("read_file").max_output_bytes) == ("read_file", SHOWN)
 

@@ -4,7 +4,7 @@ contract_version: 2
 name: potka
 version: 0.0.0
 runtime: python-uv
-requires: [postgres, incus, inference, opa]
+requires: [postgres, incus, telemetry, inference, opa]
 
 services:
   - name: orch

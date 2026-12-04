@@ -645,6 +645,7 @@ def test_an_execution_s_row_that_says_what_cannot_be_is_refused(changes: dict[st
         "output_lost",
         "incus_unavailable",
         "artifact_unavailable",
+        "telemetry_unavailable",
     ],
 )
 def test_an_execution_ends_in_one_of_the_statuses(status: str) -> None:

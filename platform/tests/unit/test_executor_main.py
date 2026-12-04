@@ -14,10 +14,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import httpx
 import potka_core.endpoints
 import potka_core.principals
 import potka_db.connection
 import pytest
+import yaml
 from potka_core.ids import new_id
 from potka_executor import main as entry
 from potka_executor.main import build, main
@@ -148,6 +150,7 @@ CASES: dict[str, tuple[Callable[[Path], object], str]] = {
         r"^the policy engine's address is",
     ),
     "no incus": (without("incus"), r"^endpoints\.toml has no incus section$"),
+    "no telemetry": (without("telemetry"), r"^endpoints\.toml has no telemetry section$"),
     "no project for the targets": (
         endpoints('projects = ["bench", "build"]', 'projects = ["build"]'),
         r"^not a project of the platform: 'bench'$",
@@ -214,6 +217,14 @@ def test_what_the_service_cannot_start_without_ends_it_with_one_line(
     assert PASSWORD not in caplog.text and record.exc_info is None
 
 
+def test_the_release_asks_for_the_facilities_whose_sections_the_start_reads() -> None:
+    manifest = Path(__file__).resolve().parents[2] / "platform-manifest.yaml"
+    asked = yaml.safe_load(manifest.read_text(encoding="utf-8"))["requires"]
+    # A facility's section is in endpoints.toml only when the release asks for the facility.
+    assert {"postgres", "incus", "telemetry", "opa"} <= set(asked)
+    assert len(asked) == len(set(asked))
+
+
 def test_the_service_is_built_from_a_host_s_files(host: Path) -> None:
     built = build()
     assert len(built.executor.boot) == len(new_id())
@@ -224,7 +235,13 @@ def test_the_service_is_built_from_a_host_s_files(host: Path) -> None:
     assert closed == [("Opa", "close"), ("Incus", "close"), ("Engine", "dispose")]
     # The handlers it carries out; a file is read through that Incus client, in the threads.
     carried: Any = built.executor._pipeline._handlers
-    assert sorted(carried) == ["apply_config_patch", "list_nodes", "read_file"]
+    assert sorted(carried) == [
+        "apply_config_patch",
+        "list_nodes",
+        "query_logs",
+        "query_metrics",
+        "read_file",
+    ]
     files = carried["read_file"].__self__
     assert files._client is built.closing[1].__self__  # type: ignore[attr-defined]
     assert files._threads is built.threads
@@ -234,6 +251,16 @@ def test_the_service_is_built_from_a_host_s_files(host: Path) -> None:
     assert patches._client is files._client and patches._threads is built.threads
     assert patches._keep == built.executor._pipeline._orchestrator.artifact
     assert patches._timeout_s == 30
+    # What was collected is asked for through the query proxy's socket, as the endpoints
+    # name it, by one asker for both tools; their work touches no instance, as the work
+    # of the tool that lists the nodes touches none.
+    queries = carried["query_logs"].__self__
+    assert carried["query_metrics"].__self__ is queries
+    assert queries._client is built.telemetry and queries._timeout_s == 30
+    assert queries._threads is built.threads
+    assert built.telemetry._transport._pool._uds == "/run/pinka/query.sock"
+    assert built.telemetry.timeout == httpx.Timeout(30) and built.telemetry.trust_env is False
+    assert built.executor._pipeline._apart == {"list_nodes", "query_logs", "query_metrics"}
     # Another start is another boot.
     other = build()
     assert other.executor.boot != built.executor.boot
@@ -248,6 +275,7 @@ def test_the_settings_bound_what_they_name(host: Path) -> None:
         command_grace_s=12,
         orchestrator_timeout_s=13,
         validator_timeout_s=14,
+        telemetry_timeout_s=16,
         artifact_cap_bytes=70_000,
         count_limit_bytes=80_000,
     )
@@ -261,6 +289,9 @@ def test_the_settings_bound_what_they_name(host: Path) -> None:
     assert pipeline._orchestrator._timeout_s == 13
     patches: Any = pipeline._handlers["apply_config_patch"]
     assert patches.__self__._timeout_s == 14
+    queries: Any = pipeline._handlers["query_logs"]
+    assert queries.__self__._timeout_s == 16
+    assert built.telemetry.timeout == httpx.Timeout(16)
     assert pipeline._orchestrator._client is built.orchestrator
 
 
@@ -280,7 +311,13 @@ async def test_the_orchestrator_is_waited_for_as_long_as_the_settings_say(host: 
 
 @pytest.mark.parametrize(
     ("spoil", "opened"),
-    [("no incus", 0), ("no password", 0), ("an empty password", 0), ("no certificate", 1)],
+    [
+        ("no incus", 0),
+        ("no telemetry", 0),
+        ("no password", 0),
+        ("an empty password", 0),
+        ("no certificate", 1),
+    ],
 )
 def test_everything_is_read_before_anything_is_opened_and_what_was_opened_is_closed(
     host: Path, monkeypatch: pytest.MonkeyPatch, spoil: str, opened: int
@@ -364,12 +401,14 @@ async def test_the_built_service_asks_what_the_host_s_files_name_and_closes_it_a
                 assert await built.executor.ready() == "policy_unavailable"
             (event,) = fake.taken
             assert dict(event.data) == {"boot": built.executor.boot, "fault": None}
-        assert built.orchestrator.is_closed is False and closed == []
+        assert built.orchestrator.is_closed is False and built.telemetry.is_closed is False
+        assert closed == []
     assert [r.getMessage() for r in caplog.records] == [
         "not ready: start_event_not_taken",
         "not ready: policy_unavailable (PolicyUnavailable)",
     ]
-    assert built.orchestrator.is_closed and built.threads._shutdown and closed == [0, 1, 2]
+    assert built.orchestrator.is_closed and built.telemetry.is_closed
+    assert built.threads._shutdown and closed == [0, 1, 2]
     for close in real.closing:
         close()
 
@@ -388,6 +427,7 @@ async def test_what_the_service_holds_open_is_closed_each_whatever_became_of_the
     with pytest.raises(RuntimeError, match="it cannot be closed"):
         async with built.life():
             pass
-    assert closed == [0, 1] and built.orchestrator.is_closed and built.threads._shutdown
+    assert closed == [0, 1] and built.orchestrator.is_closed and built.telemetry.is_closed
+    assert built.threads._shutdown
     for close in real.closing:
         close()

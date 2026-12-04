@@ -53,11 +53,13 @@ from potka_tools.registry import load_registry
 from potka_executor.app import Executor, applications
 from potka_executor.execute import InTarget
 from potka_executor.files import Files
-from potka_executor.handlers import handlers
+from potka_executor.handlers import APART, handlers
 from potka_executor.opa import Opa
 from potka_executor.orchestrator import Orchestrator, connected
 from potka_executor.patch import Patches
 from potka_executor.pipeline import Pipeline
+from potka_executor.queries import Queries
+from potka_executor.queries import connected as asking
 from potka_executor.release import Release
 from potka_executor.sessions import Sessions
 from potka_executor.settings import ExecutorSettings
@@ -87,6 +89,7 @@ class Built:
     Attributes:
         executor: The service.
         orchestrator: The connections to the orchestrator.
+        telemetry: The connections to the query proxy.
         closing: What closes the connections to the policy engine, to
             Incus and to the database.
         threads: The threads the commands wait in.
@@ -94,6 +97,7 @@ class Built:
 
     executor: Executor
     orchestrator: httpx.AsyncClient
+    telemetry: httpx.AsyncClient
     closing: tuple[Callable[[], object], ...]
     threads: ThreadPoolExecutor
 
@@ -111,6 +115,7 @@ class Built:
             for close in reversed(self.closing):
                 held.callback(close)
             held.push_async_callback(self.orchestrator.aclose)
+            held.push_async_callback(self.telemetry.aclose)
             async with self.executor.running():
                 yield
 
@@ -146,6 +151,8 @@ def build() -> Built:
     release = Release(settings.bundle())
     if endpoints.incus is None:
         raise ValueError("endpoints.toml has no incus section")
+    if endpoints.telemetry is None:
+        raise ValueError("endpoints.toml has no telemetry section")
     # The directory of the passwords is read when the service is built, not when this
     # module is. Everything is read before anything is opened.
     params = connection.connection_params(endpoints, SERVICE, connection.PASSWORD_DIR)
@@ -160,6 +167,7 @@ def build() -> Built:
     records = Records(engine)
     http = connected(orchestrator, settings.orchestrator_timeout_s)
     client = Orchestrator(http, timeout_s=settings.orchestrator_timeout_s)
+    proxy = asking(endpoints.telemetry.query_socket, settings.telemetry_timeout_s)
     # The commands wait in threads of their own, so that a long command takes none from
     # the database's writers and the policy engine's client.
     threads = ThreadPoolExecutor(
@@ -180,6 +188,7 @@ def build() -> Built:
                 validator_timeout_s=settings.validator_timeout_s,
                 threads=threads,
             ),
+            Queries(proxy, timeout_s=settings.telemetry_timeout_s, threads=threads),
         ),
         commands=InTarget(
             incus,
@@ -189,6 +198,7 @@ def build() -> Built:
             threads=threads,
         ),
         approval_grace_s=settings.approval_grace_s,
+        apart=APART,
     )
     executor = Executor(
         registry=registry,
@@ -202,7 +212,7 @@ def build() -> Built:
             "incus_unavailable": incus.instances,
         },
     )
-    return Built(executor, http, (opa.close, incus.close, engine.dispose), threads)
+    return Built(executor, http, proxy, (opa.close, incus.close, engine.dispose), threads)
 
 
 def main() -> int:
