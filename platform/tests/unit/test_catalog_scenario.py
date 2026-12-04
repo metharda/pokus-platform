@@ -98,7 +98,7 @@ def test_a_scenario_without_parameters_or_steps_loads() -> None:
 
 @pytest.mark.parametrize(
     "scenario_id",
-    ["FIXTURE-001", "FIXTURE-CONTROL-000", "NGINX-001", "A-999", "DB2-010", "FIXTURE-X9-123"],
+    ["FIXTURE-001", "FIXTURE-CONTROL-000", "EXAMPLE-001", "A-999", "DB2-010", "FIXTURE-X9-123"],
 )
 def test_the_forms_of_a_scenario_id(scenario_id: str) -> None:
     data = scenario_data()

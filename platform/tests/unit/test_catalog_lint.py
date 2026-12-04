@@ -340,11 +340,11 @@ def test_a_ground_truth_uses_only_its_scenarios_parameters(catalog: Path) -> Non
 @pytest.mark.parametrize(
     ("scenario_id", "control"),
     [
-        ("CONTROL-000", True),
+        ("CONTROL-999", True),
         ("FIXTURE-CONTROL-000", True),
         ("CONTROL-ABC-123", True),
         ("FIXTURE-001", False),
-        ("NGINX-001", False),
+        ("EXAMPLE-001", False),
         ("CONTROLLER-001", False),
         ("CONTROL001-001", False),
         ("XCONTROL-001", False),
