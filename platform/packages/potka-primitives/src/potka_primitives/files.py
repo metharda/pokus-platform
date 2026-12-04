@@ -8,10 +8,10 @@ What these faults keep a scenario from, so that it places no program of
 its own by accident: no file is made with an execute bit and none gains
 one; a file that has one is not rewritten; and no file is written in the
 places whose files are run, or name commands that are run, without
-anything else being asked (`COMMAND_PLACES`: systemd's units, cron's
-tables, what a login or a boot reads). The list is of the places that are
-known, and no proof: that a file elsewhere is read by nothing that runs
-what it says is the scenario's to hold.
+anything else being asked (`potka_core.places.COMMAND_PLACES`: systemd's
+units, cron's tables, what a login or a boot reads). The list is of the
+places that are known, and no proof: that a file elsewhere is read by
+nothing that runs what it says is the scenario's to hold.
 
 A path that is a pipe or a device outside ``/dev`` is read like a file,
 and the read ends only with the client's wait.
@@ -23,6 +23,7 @@ import posixpath
 import re
 from typing import Annotated, Final, Literal
 
+from potka_core.places import COMMAND_PLACES
 from potka_incus.client import File
 from pydantic import AfterValidator, Field, model_validator
 
@@ -49,30 +50,6 @@ CHANGEABLE: Final = frozenset({"regular file", "regular empty file", "directory"
 _STAT: Final = re.compile(r"([0-7]{1,4}):([0-9]{1,10}):([0-9]{1,10}):([a-z ]{1,40})\n")
 PERMISSIONS: Final = 0o777
 MOST_EDITS: Final = 16
-# Where a file is run, or names commands that are run, by itself.
-COMMAND_PLACES: Final = (
-    "/etc/cron.d",
-    "/etc/cron.daily",
-    "/etc/cron.hourly",
-    "/etc/cron.monthly",
-    "/etc/cron.weekly",
-    "/etc/crontab",
-    "/etc/init.d",
-    "/etc/ld.so.preload",
-    "/etc/logrotate.conf",
-    "/etc/logrotate.d",
-    "/etc/profile",
-    "/etc/profile.d",
-    "/etc/rc.local",
-    "/etc/sudoers",
-    "/etc/sudoers.d",
-    "/etc/systemd",
-    "/etc/udev",
-    "/lib/systemd",
-    "/run/systemd",
-    "/usr/lib/systemd",
-    "/var/spool/cron",
-)
 
 
 def _text(value: str) -> str:

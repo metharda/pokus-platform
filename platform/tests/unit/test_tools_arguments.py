@@ -9,6 +9,8 @@ import jsonschema
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from potka_core import directives
+from potka_testing import patchable
 from potka_testing.tool_context import context
 from potka_testing.tools import (
     changed,
@@ -20,6 +22,7 @@ from potka_testing.tools import (
     tail_journal,
     tool,
 )
+from potka_tools import context as context_models
 from potka_tools import values
 from potka_tools.arguments import (
     CONFIDENCE_FORMAT,
@@ -683,6 +686,49 @@ def test_a_resolved_path_that_passes_is_one_the_argument_could_have_been_given(
     assert not values.refused(path) and path.split("/")[1] not in ("dev", "proc", "sys")
 
 
+NOT_AN_NGINX_PATH: list[dict[str, Any]] = [
+    {"format": "plain"},
+    {"format": "apache"},
+    {"format": None},
+    {"directives": None},
+    {"directives": "listen"},
+    {"directives": ["listen", "listen"]},
+    {"directives": ["Listen"]},
+    {"directives": ["listen "]},
+    {"directives": ["listen\n"]},
+    {"directives": ["a" * 65]},
+    {"directives": [""]},
+    {"directives": [7]},
+    {"directives": ["listen", "include"]},
+    {"directives": ["error_log"]},
+    {"directives": ["js_set"]},
+    {"directives": ["ssl_certificate_key"]},
+    {"directives": ["content_by_lua_block"]},
+    {"validator": None},
+    {"validator_uid": None},
+    {"validator_gid": None},
+    {"validator_uid": 0},
+    {"validator_gid": 0},
+    {"validator_uid": -1},
+    {"validator_gid": 2**31},
+    {"validator_uid": "33"},
+    {"validator_gid": 33.0},
+    {"validator_uid": True},
+]
+NOT_A_PLAIN_PATH: list[dict[str, Any]] = [
+    {"format": "nginx"},
+    {"format": "apache"},
+    {"format": "Plain"},
+    {"format": ""},
+    {"format": None},
+    {"directives": []},
+    {"directives": ["listen"]},
+    {"validator": ["true"]},
+    {"validator_uid": 33},
+    {"validator_gid": 33},
+]
+
+
 @pytest.mark.parametrize(
     ("place", "value"),
     [
@@ -697,13 +743,26 @@ def test_a_resolved_path_that_passes_is_one_the_argument_could_have_been_given(
         ("nodes.0.readable_paths", ["/etc/../etc"]),
         ("nodes.0.readable_paths", ["/"]),
         ("nodes.0.readable_paths", ["/etc/nginx", "/etc/nginx"]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": []}]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": ["nginx", "-t\n"]}]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": ["sh", "-c", "nginx -t"]}]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": ["/bin/bash", "check"]}]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": ["env", "dash", "x"]}]),
+        ("nodes.0.patchable_paths", [patchable.plain("/a", [])]),
+        ("nodes.0.patchable_paths", [patchable.plain("/a", ["nginx", "-t\n"])]),
+        ("nodes.0.patchable_paths", [patchable.plain("/a", ["sh", "-c", "nginx -t"])]),
+        ("nodes.0.patchable_paths", [patchable.plain("/a", ["/bin/bash", "check"])]),
+        ("nodes.0.patchable_paths", [patchable.plain("/a", ["env", "dash", "x"])]),
         ("nodes.0.patchable_paths", [{"path": "/a"}]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": None}] * 2),
+        ("nodes.0.patchable_paths", [patchable.plain("/a")] * 2),
+        *(
+            ("nodes.0.patchable_paths", [{k: v for k, v in entry.items() if k != key}])
+            for entry in (patchable.plain("/a"), patchable.nginx("/a"))
+            for key in entry
+        ),
+        *(
+            ("nodes.0.patchable_paths", [patchable.nginx("/a") | change])
+            for change in NOT_AN_NGINX_PATH
+        ),
+        *(
+            ("nodes.0.patchable_paths", [patchable.plain("/a") | change])
+            for change in NOT_A_PLAIN_PATH
+        ),
         ("nodes.0.endpoints", [{"name": "raw", "scheme": "tcp", "port": 9000, "path": "/"}]),
         ("nodes.0.endpoints", [{"name": "site", "scheme": "http", "port": 80, "path": None}]),
         ("nodes.0.endpoints", [{"name": "site", "scheme": "http", "port": 0, "path": "/"}]),
@@ -731,6 +790,32 @@ def test_a_context_has_the_form_of_a_system_s_description_and_holds_no_instance(
     assert "input_value" not in str(raised.value)
 
 
+def patched(entry: dict[str, Any]) -> Context:
+    data = json.loads(CONTEXT.model_dump_json())
+    data["nodes"][0]["patchable_paths"] = [entry]
+    return Context.model_validate_json(json.dumps(data), strict=True)
+
+
+@pytest.mark.parametrize("name", sorted(directives.NAMES))
+def test_a_context_s_list_names_no_directive_that_no_patch_may_write(name: str) -> None:
+    with pytest.raises(ValueError, match="a directive that no patch may write"):
+        patched(patchable.nginx("/a", directives=["listen", name]))
+    # The context asks the one list of directives.
+    assert vars(context_models)["never"] is directives.never
+
+
+def test_a_context_s_patchable_path_in_its_other_forms() -> None:
+    bare = patched(patchable.nginx("/a", None, [])).nodes[0].patchable_paths[0]
+    assert (bare.directives, bare.validator, bare.validator_uid) == ((), None, None)
+    checked = patchable.plain("/a", ["fixture-check"]) | {"validator_uid": 1}
+    checked["validator_gid"] = 2**31 - 1
+    plain = patched(checked).nodes[0].patchable_paths[0]
+    assert (plain.validator_uid, plain.validator_gid) == (1, 2**31 - 1)
+    for name in ("a", "a" * 64, "log_format", "includes", "proxy_set_header"):
+        listed = patched(patchable.nginx("/a", directives=[name])).nodes[0].patchable_paths[0]
+        assert listed.directives == (name,)
+
+
 def test_a_context_answers_by_alias_and_gives_a_probe_an_address_by_alias() -> None:
     web = CONTEXT.node("web")
     assert web is not None and CONTEXT.node("cache") is None
@@ -742,7 +827,11 @@ def test_a_context_answers_by_alias_and_gives_a_probe_an_address_by_alias() -> N
         "/srv/conf",
     )
     assert web.patchable == ("/etc/nginx/sites-available/default", "/srv/conf")
-    assert web.patchable_paths[0].validator == ("nginx", "-t")
+    site, conf = web.patchable_paths
+    assert (site.format, site.directives) == ("nginx", patchable.DIRECTIVES)
+    assert (site.validator, site.validator_uid, site.validator_gid) == (("nginx", "-t"), 33, 33)
+    assert (conf.format, conf.directives) == ("plain", None)
+    assert (conf.validator, conf.validator_uid, conf.validator_gid) == (None, None, None)
     assert (web.url("site"), web.url("admin")) == ("http://web:80/", "https://web:8443/health")
     assert web.url("raw") is None and web.url("none") is None
     assert Context.model_validate_json('{"nodes": []}', strict=True).nodes == ()

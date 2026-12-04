@@ -699,15 +699,16 @@ def test_another_primitive_s_parameters_are_not_a_load_primitive_s(
     catalog: Path, profile: None
 ) -> None:
     add(catalog, ONE, "inject", step("file.mutate", node="db", component="x", setting=1))
-    # The rule on load primitives says nothing of it; what its own parameters must be is
-    # another rule's.
+    # The rule on load primitives says nothing of it; what its own parameters must be, and
+    # where it may write, are other rules'.
     assert found(catalog) == [
         (
             ONE,
             "params",
             "inject.2: file.mutate: component: is no parameter of it; edits: is missing;"
             " path: is missing; setting: is no parameter of it",
-        )
+        ),
+        (ONE, "written", "inject.2: file.mutate: it must give its node and its path, each as text"),
     ]
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from potka_core import places
 from potka_incus.fake import FakeIncus
 from potka_primitives import files, library
 from potka_primitives.base import Effects, Requires
@@ -202,7 +203,7 @@ def test_a_file_that_can_be_run_is_not_rewritten(mode: int) -> None:
     ],
 )
 def test_no_file_is_written_where_files_are_run_by_themselves(path: str) -> None:
-    assert any(below(path, place) for place in files.COMMAND_PLACES)
+    assert any(below(path, place) for place in places.COMMAND_PLACES)
     with pytest.raises(ValidationError) as written:
         write(path=path)
     assert "zq" not in str(written.value)
@@ -213,8 +214,8 @@ def test_no_file_is_written_where_files_are_run_by_themselves(path: str) -> None
 
 
 def test_the_places_where_files_are_run_are_a_list_of_whole_names() -> None:
-    assert sorted(files.COMMAND_PLACES) == list(files.COMMAND_PLACES)
-    assert len(set(files.COMMAND_PLACES)) == len(files.COMMAND_PLACES) == 21
+    assert sorted(places.COMMAND_PLACES) == list(places.COMMAND_PLACES)
+    assert len(set(places.COMMAND_PLACES)) == len(places.COMMAND_PLACES) == 21
     for path in ("/etc/cron.deny", "/etc/crontab.old", "/etc/profiles", "/etc/systemd-x/a"):
         assert write(path=path).path == path
         assert mutate({"edit": "delete_line", "line": "a"}, path=path).path == path

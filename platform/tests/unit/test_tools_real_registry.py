@@ -13,6 +13,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from potka_core.catalog.loader import load_catalog
 from potka_core.shells import is_shell
+from potka_testing import patchable
 from potka_testing.tool_commands import shape
 from potka_tools import values
 from potka_tools.arguments import ArgumentError, check
@@ -73,7 +74,7 @@ CONTEXT = Context.model_validate_json(
                     "alias": "web",
                     "services": ["nginx.service", "docker.service"],
                     "readable_paths": ["/etc/nginx", "/var/log/nginx"],
-                    "patchable_paths": [{"path": "/etc/nginx/nginx.conf", "validator": None}],
+                    "patchable_paths": [patchable.nginx("/etc/nginx/nginx.conf", None)],
                     "endpoints": [{"name": "site", "scheme": "http", "port": 80, "path": "/"}],
                 },
                 {

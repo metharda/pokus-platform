@@ -6,6 +6,8 @@ import json
 
 from potka_tools.context import Context
 
+from potka_testing import patchable
+
 
 def context() -> Context:
     """A run of two nodes: a web node with paths and endpoints, and a database node."""
@@ -14,8 +16,8 @@ def context() -> Context:
         "services": ["nginx.service", "webapp.service"],
         "readable_paths": ["/etc/nginx", "/srv/webapp", "/var/log/nginx"],
         "patchable_paths": [
-            {"path": "/etc/nginx/sites-available/default", "validator": ["nginx", "-t"]},
-            {"path": "/srv/conf", "validator": None},
+            patchable.nginx("/etc/nginx/sites-available/default"),
+            patchable.plain("/srv/conf"),
         ],
         "endpoints": [
             {"name": "site", "scheme": "http", "port": 80, "path": "/"},

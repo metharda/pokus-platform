@@ -20,9 +20,21 @@ nodes:
       - /var/log/nginx
     patchable_paths:
       - path: /etc/nginx
+        format: nginx
+        directives: [listen, location, proxy_pass, root, server, server_name]
         validator: [nginx, -t]
+        validator_uid: 33
+        validator_gid: 33
       - path: /etc/fixture-app
+        format: plain
+        directives: null
         validator: null
+        validator_uid: null
+        validator_gid: null
+    fault_write_paths:
+      - /etc/nginx/sites-available
+      - /etc/fixture-app
+      - /srv/fixture-app/index.html
     endpoints:
       - {name: site, scheme: http, port: 80, path: /}
 health:

@@ -86,6 +86,26 @@ The rules:
     other than controls use reaches at least two components on at least
     two blueprints; one component name on two blueprints is one component.
     A scenario counts as its newest version has it.
+``patchable``
+    Nothing a patch can write at a patchable path is run as a command. The
+    directives of an ``nginx`` path name none that no patch may write,
+    whatever a list says: one that names a file read as configuration, a
+    module, a program or a place that is written
+    (`potka_core.directives`). And no patchable path, of either format, is
+    a unit of systemd or a file of a unit's additions, lies in a place
+    whose files are run or name commands that are run, lies in a
+    directory named ``systemd``, or is a directory above such a place
+    (`potka_core.places`). That nothing else runs what
+    a patch writes at a ``plain`` path is the description's own statement.
+``written``
+    Every ``file.write`` and ``file.mutate`` step of a scenario's
+    ``setup`` and ``inject`` writes at one of the fault write paths of its
+    node, or below one, in every instance of the scenario: with each
+    combination of the values of the parameters its ``node`` and its
+    ``path`` use, every value of a range among them. In every instance the
+    node is a node of the scenario's blueprint and the path is absolute
+    and in its normal form. A step with more than `MAX_COMBINATIONS` such
+    combinations is a finding itself.
 ``ticket``
     A scenario's ticket holds none of: the ID of a scenario of the catalog
     or a fault primitive's name (as a whole word, in any case); a label of
@@ -148,7 +168,7 @@ from pathlib import Path
 
 from pydantic import JsonValue
 
-from potka_core.catalog.blueprint import Blueprint, Golden, Node
+from potka_core.catalog.blueprint import Blueprint, Golden, Node, is_path, within
 from potka_core.catalog.loader import (
     BLUEPRINTS,
     GROUND_TRUTH,
@@ -173,7 +193,14 @@ from potka_core.catalog.parameters import (
 from potka_core.catalog.scenario import Scenario
 from potka_core.catalog.steps import Probe, Step
 from potka_core.catalog.taxonomy import NONE, UNKNOWN
+from potka_core.directives import never
 from potka_core.images import GoldenImages, alias_segment, load_table
+from potka_core.places import (
+    holds_command_place,
+    in_command_place,
+    in_systemd_directory,
+    is_unit_file,
+)
 
 # The fault primitives of the injector and the probes of the verifier, by name.
 PRIMITIVES = frozenset(
@@ -257,6 +284,8 @@ FIELDS = ("accepted_labels", "then_required", "resolution_state")
 # How many combinations of parameter values are read for one text: a step's ``value``,
 # compared with a normal value, or a ticket. More are a finding, never a text left unread.
 MAX_COMBINATIONS = 10_000
+# The fault primitives that write a file at a path a step names.
+WRITERS = frozenset({"file.mutate", "file.write"})
 # A text that writes a number, as a component may read a setting: white space around it, a
 # sign, digits with or without a point, an exponent.
 _NUMBER = re.compile(r"\s*[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?\s*")
@@ -776,6 +805,93 @@ def _paths(catalog: Catalog) -> Iterator[Finding]:
             )
 
 
+def _patchable(catalog: Catalog) -> Iterator[Finding]:
+    for name, blueprint in catalog.blueprints.items():
+        for node in blueprint.nodes:
+            for entry in node.patchable_paths:
+                problems = []
+                refused = sorted(one for one in entry.directives or () if never(one))
+                if refused:
+                    problems.append(
+                        f"its directives name what no patch may write: {', '.join(refused)}"
+                    )
+                if is_unit_file(entry.path):
+                    problems.append("it is a unit of systemd, or a file of a unit's additions")
+                elif in_command_place(entry.path):
+                    problems.append(
+                        "it lies in a place whose files are run, or name commands that are run"
+                    )
+                elif in_systemd_directory(entry.path):
+                    problems.append("it lies in a directory of systemd's, named systemd")
+                elif holds_command_place(entry.path):
+                    problems.append(
+                        "it holds a place whose files are run, or name commands that are run"
+                    )
+                for problem in problems:
+                    yield Finding(
+                        f"{BLUEPRINTS}/{name}.yaml",
+                        "patchable",
+                        f"the node {node.alias}: the patchable path {entry.path}: {problem}",
+                    )
+
+
+def _written_problems(
+    step: Step, parameters: Mapping[str, Choice | Range], blueprint: Blueprint
+) -> Iterator[str]:
+    """What is wrong with where a step that writes a file writes it, in every instance.
+
+    Each thing is said once, however many instances have it.
+    """
+    node, path = step.params.get("node"), step.params.get("path")
+    if not isinstance(node, str) or not isinstance(path, str):
+        yield "it must give its node and its path, each as text"
+        return
+    used = tuple(dict.fromkeys((*placeholders(node), *placeholders(path))))
+    # A parameter the scenario does not declare is its model's finding.
+    if any(name not in parameters for name in used):
+        return
+    values = [parameters[name].candidates() for name in used]
+    if math.prod(len(candidates) for candidates in values) > MAX_COMBINATIONS:
+        yield (
+            f"its node and its path have more than {MAX_COMBINATIONS} combinations of"
+            " parameter values: they cannot all be checked"
+        )
+        return
+    problems: dict[str, None] = {}
+    for combination in product(*values):
+        given = dict(zip(used, combination, strict=True))
+        alias, where = render(node, given), render(path, given)
+        if not isinstance(alias, str) or not isinstance(where, str):
+            problems["its node or its path is, in an instance, no text"] = None
+            continue
+        described = blueprint.node(alias)
+        if described is None:
+            problems[f"its node is no node of the blueprint {blueprint.name}"] = None
+        elif not is_path(where):
+            problems["its path is no absolute path in its normal form"] = None
+        elif not within(where, described.fault_write_paths):
+            problems[
+                f"its path is none of the fault write paths of the node {alias}, nor below one"
+            ] = None
+    yield from sorted(problems)
+
+
+def _written(catalog: Catalog) -> Iterator[Finding]:
+    for version in catalog.scenarios:
+        scenario = version.scenario
+        blueprint = catalog.blueprints.get(scenario.blueprint)
+        if blueprint is None:
+            # The rule blueprint's finding.
+            continue
+        for place, step in _faults(scenario):
+            if step.primitive not in WRITERS:
+                continue
+            for problem in _written_problems(step, scenario.parameters, blueprint):
+                yield Finding(
+                    _scenario(version), "written", f"{place}: {step.primitive}: {problem}"
+                )
+
+
 @dataclass(frozen=True)
 class _Term:
     """Something a ticket or an overlay must not hold.
@@ -1053,6 +1169,8 @@ RULES: tuple[Callable[[Catalog], Iterator[Finding]], ...] = (
     _aliases,
     _load,
     _paths,
+    _patchable,
+    _written,
     _ticket,
     _leakage,
 )
