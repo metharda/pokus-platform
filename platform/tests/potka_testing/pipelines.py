@@ -27,7 +27,7 @@ from potka_executor.handlers import HANDLERS
 from potka_executor.opa import Opa
 from potka_executor.orchestrator import Orchestrator
 from potka_executor.outputs import Stream
-from potka_executor.pipeline import Asked, Commands, Done, Handler, Helper, Permit, Pipeline
+from potka_executor.pipeline import Ask, Asked, Commands, Done, Handler, Helper, Permit, Pipeline
 from potka_executor.policy import policy_input
 from potka_executor.results import Result
 from potka_executor.sessions import Run, Sessions
@@ -78,6 +78,9 @@ class Runner:
             where it is), and the path it was asked otherwise.
         acted: The call each command was started for: the permit's, or
             it with its path resolved.
+        checks: How a helper that asks nothing about a path ends (a
+            validator), or the error it ends as, like `ends`: with 0
+            and nothing written, unless a test sets it.
     """
 
     started: list[tuple[Command, str]] = field(default_factory=list)
@@ -89,6 +92,7 @@ class Runner:
     resolves: Any = None
     would: Any = None
     acted: list[Call] = field(default_factory=list)
+    checks: Any = field(default_factory=lambda: Done(status="ok", exit_code=0))
 
     async def __call__(self, permit: Permit, call: Call, instance: str) -> Done:
         """Keep what was asked for; nothing is started without a permit that was used."""
@@ -111,6 +115,8 @@ class Runner:
         assert permit.used
         self.helped.append((helper, instance))
         ends = self.resolves
+        if helper.program[:-1] not in (paths.PROGRAM, paths.WOULD):
+            ends = self.checks
         if helper.program[:-1] == paths.WOULD:
             there = isinstance(ends, Done) and ends.exit_code == paths.RESOLVED
             ends = self.would if self.would is not None or not there else ends
@@ -180,13 +186,18 @@ class Rig:
         return await self.pipeline.call(Asked("orchestrator", RUN, self._id(), tool, args, meta))
 
 
+async def unasked(helper: Helper) -> Done:
+    """What a handler that runs nothing in its node is given: a test that reaches it fails."""
+    raise AssertionError(f"a helper was asked for: {list(helper.program)}")
+
+
 def seen(handler: Handler, handled: list[Permit]) -> Handler:
     """HANDLER, keeping in HANDLED the permit of each start."""
 
-    async def started(permit: Permit, call: Call) -> Done:
+    async def started(permit: Permit, call: Call, ask: Ask) -> Done:
         assert permit.used
         handled.append(permit)
-        return await handler(permit, call)
+        return await handler(permit, call, ask)
 
     return started
 
@@ -197,7 +208,7 @@ async def rig(
     opa_url: str,
     *,
     release: str | None = None,
-    handlers: Mapping[str, Handler] = HANDLERS,
+    handlers: Mapping[str, Handler] | Callable[[Orchestrator], Mapping[str, Handler]] = HANDLERS,
     build_input: Callable[..., dict[str, Any]] = policy_input,
     clock: Callable[[], float] | None = None,
     commands: Commands | None = None,
@@ -211,7 +222,9 @@ async def rig(
         opa_url: The address of an OPA that serves the release's bundle.
         release: The hash the executor takes for its release's bundle;
             the bundle's own without one.
-        handlers: The handlers the pipeline has.
+        handlers: The handlers the pipeline has; or what makes them
+            of the pipeline's client of the orchestrator, for a handler
+            that has artifacts kept.
         build_input: What makes the policy input.
         clock: The pipeline's clock; the system's without one.
         commands: What runs a command; the stand-in without one.
@@ -245,13 +258,15 @@ async def rig(
             fake.keeps = keep
             runner = Runner()
             times = {} if clock is None else {"clock": clock}
+            orchestrator = Orchestrator(http, timeout_s=2.0)
+            given = handlers(orchestrator) if callable(handlers) else handlers
             pipeline = Pipeline(
                 sessions=sessions,
                 registry=REGISTRY,
                 opa=opa,
                 records=Records(engine(params)),
-                orchestrator=Orchestrator(http, timeout_s=2.0),
-                handlers={name: seen(handler, handled) for name, handler in handlers.items()},
+                orchestrator=orchestrator,
+                handlers={name: seen(handler, handled) for name, handler in given.items()},
                 commands=runner if commands is None else commands,
                 approval_grace_s=0.3,
                 build_input=build_input,

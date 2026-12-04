@@ -21,7 +21,9 @@ Every call that names a run whose session is open takes the same way:
    same permit, and acts on the answer or not at all
    (`potka_executor.paths`). The one or two commands that ask the node
    are the executor's own: each has a row of its own, like everything
-   that is started in a target.
+   that is started in a target. So has a command that a handler has the
+   call's node run for its work, a path's validator: the handler asks
+   for it here, and it is started here.
 7. What was carried out is **recorded**: its outputs as artifacts first,
    then its row, written once.
 8. The orchestrator is sent the call's **event**, and the caller the
@@ -394,13 +396,6 @@ def _fits(done: Done, command: bool) -> bool:
     return done.exit_code is not None
 
 
-Handler = Callable[[Permit, Call], Awaitable[Done]]
-"""A tool's handler: the executor's own work for a call, under its permit.
-
-It is given the call its work is done on: the permit's, with its path as
-the call's node resolved it.
-"""
-
 MAX_STATUS: Final = 2**31 - 1
 
 
@@ -452,17 +447,37 @@ class Helper:
         timeout_s: The seconds after which ``timeout`` ends it.
         kill_after_s: The seconds after that at which it kills it.
         keep: The most bytes that are kept of each of its outputs.
+        uid: The user it runs as: root, unless it is said.
+        gid: The group it runs as, likewise.
     """
 
     program: tuple[str, ...]
     timeout_s: int
     kill_after_s: int
     keep: int
+    uid: int = 0
+    gid: int = 0
 
     @property
     def argv(self) -> tuple[str, ...]:
         """What is run: the program under ``timeout``, as a tool's command is."""
         return (TIMEOUT, f"--kill-after={self.kill_after_s}s", f"{self.timeout_s}s", *self.program)
+
+
+Ask = Callable[[Helper], Awaitable[Done]]
+"""What a handler has the node of its call run: a helper, started by the pipeline.
+
+The helper runs under the call's permit and has a row of its own. What
+comes back is how it ended by itself: ``ok``, or an ``error`` with its
+status. A helper that did not run to such an end is a failure, raised
+with its row written.
+"""
+Handler = Callable[[Permit, Call, Ask], Awaitable[Done]]
+"""A tool's handler: the executor's own work for a call, under its permit.
+
+It is given the call its work is done on: the permit's, with its path as
+the call's node resolved it; and what runs a helper in that node for it.
+"""
 
 
 class Commands(Protocol):
@@ -839,7 +854,7 @@ class Pipeline:
         else:
             handler = self._handlers[call.tool.handler or ""]
             work = _Work(call.node or "", instance, (), call.tool.max_output_bytes or 1)
-            start = partial(handler, permit, call)
+            start = partial(handler, permit, call, partial(self._helped, permit, node))
         done, took = await self._started(permit, work, start, command is not None)
         return done, work, took
 
@@ -901,6 +916,27 @@ class Pipeline:
         done, took = await self._started(permit, work, ask, command=True)
         await self._ran(permit, work, took, done, None, done.stdout.cut or done.stderr.cut)
         return None if done.exit_code != paths.RESOLVED else paths.answer(done.stdout.kept)
+
+    async def _helped(self, permit: Permit, instance: str, helper: Helper) -> Done:
+        """Run HELPER for the handler of the permit's call, in the call's node.
+
+        It is started like the question about a path: under the used
+        permit, with a row of its own that has its status and its
+        outputs, as artifacts.
+
+        Returns:
+            How it ended by itself: ``ok``, or an ``error`` with its
+            status.
+
+        Raises:
+            Failure: It did not run to an end of its own, or what it
+                came to was not recorded: its row says what is known.
+        """
+        work = _Work(permit.call.node or "", instance, helper.argv, helper.keep)
+        start = partial(self._commands.helper, permit, helper, instance)
+        done, took = await self._started(permit, work, start, command=True)
+        await self._ran(permit, work, took, done, None, done.stdout.cut or done.stderr.cut)
+        return done
 
     async def _started(
         self, permit: Permit, work: _Work, start: Callable[[], Awaitable[Done]], command: bool

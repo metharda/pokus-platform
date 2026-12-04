@@ -224,10 +224,16 @@ def test_the_service_is_built_from_a_host_s_files(host: Path) -> None:
     assert closed == [("Opa", "close"), ("Incus", "close"), ("Engine", "dispose")]
     # The handlers it carries out; a file is read through that Incus client, in the threads.
     carried: Any = built.executor._pipeline._handlers
-    assert sorted(carried) == ["list_nodes", "read_file"]
+    assert sorted(carried) == ["apply_config_patch", "list_nodes", "read_file"]
     files = carried["read_file"].__self__
     assert files._client is built.closing[1].__self__  # type: ignore[attr-defined]
     assert files._threads is built.threads
+    # A file is patched through the same client, in the same threads, and what is kept of
+    # it is sent to the orchestrator the pipeline sends its artifacts to.
+    patches = carried["apply_config_patch"].__self__
+    assert patches._client is files._client and patches._threads is built.threads
+    assert patches._keep == built.executor._pipeline._orchestrator.artifact
+    assert patches._timeout_s == 30
     # Another start is another boot.
     other = build()
     assert other.executor.boot != built.executor.boot
@@ -241,6 +247,7 @@ def test_the_settings_bound_what_they_name(host: Path) -> None:
         approval_grace_s=11,
         command_grace_s=12,
         orchestrator_timeout_s=13,
+        validator_timeout_s=14,
         artifact_cap_bytes=70_000,
         count_limit_bytes=80_000,
     )
@@ -252,6 +259,8 @@ def test_the_settings_bound_what_they_name(host: Path) -> None:
     assert (pipeline._sessions._max_calls, pipeline._grace_s) == (7, 11)
     assert pipeline._sessions is built.executor._sessions
     assert pipeline._orchestrator._timeout_s == 13
+    patches: Any = pipeline._handlers["apply_config_patch"]
+    assert patches.__self__._timeout_s == 14
     assert pipeline._orchestrator._client is built.orchestrator
 
 

@@ -16,7 +16,7 @@ from potka_executor.bundle import bundle_hash
 from potka_executor.errors import Failure
 from potka_executor.handlers import HANDLERS
 from potka_executor.outputs import EMPTY, Stream
-from potka_executor.pipeline import Done, Helper, Known, NoPermit, Permit, Recorded
+from potka_executor.pipeline import Ask, Done, Helper, Known, NoPermit, Permit, Recorded
 from potka_executor.policy import Decision
 from potka_executor.sessions import Diagnosed
 from potka_incus.environment import ENVIRONMENT
@@ -53,7 +53,7 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
-async def read(permit: Permit, call: Call) -> Done:
+async def read(permit: Permit, call: Call, ask: Ask) -> Done:
     ACTED.append((permit, call))
     return Done(status="ok", stdout=Stream.whole(b"server {}\n"))
 

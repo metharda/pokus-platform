@@ -56,6 +56,7 @@ from potka_executor.files import Files
 from potka_executor.handlers import handlers
 from potka_executor.opa import Opa
 from potka_executor.orchestrator import Orchestrator, connected
+from potka_executor.patch import Patches
 from potka_executor.pipeline import Pipeline
 from potka_executor.release import Release
 from potka_executor.sessions import Sessions
@@ -171,7 +172,15 @@ def build() -> Built:
         opa=opa,
         records=records,
         orchestrator=client,
-        handlers=handlers(Files(incus, threads=threads)),
+        handlers=handlers(
+            Files(incus, threads=threads),
+            Patches(
+                incus,
+                client.artifact,
+                validator_timeout_s=settings.validator_timeout_s,
+                threads=threads,
+            ),
+        ),
         commands=InTarget(
             incus,
             artifact_cap_bytes=settings.artifact_cap_bytes,

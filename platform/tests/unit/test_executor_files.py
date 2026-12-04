@@ -15,14 +15,15 @@ from potka_executor.bundle import bundle_hash
 from potka_executor.errors import Failure
 from potka_executor.files import READS, Files, is_text
 from potka_executor.handlers import HANDLERS, handlers, list_nodes
+from potka_executor.patch import PATCHES, Patches
 from potka_executor.pipeline import Done, NoPermit, Permit, Recorded
 from potka_executor.policy import Decision
 from potka_executor.sessions import Diagnosed
 from potka_incus import client as incus
 from potka_testing.contract import Database
-from potka_testing.executor import Targets, targets
+from potka_testing.executor import Targets, carried, targets
 from potka_testing.opa import BUNDLE
-from potka_testing.pipelines import Rig, rig
+from potka_testing.pipelines import Rig, rig, unasked
 from potka_testing.registrations import INSTANCES, REGISTRY, RUN, TOKEN
 from potka_tools.arguments import Call, check, resolved
 from potka_tools.registry import Tool
@@ -120,7 +121,7 @@ def spy(lab: Targets) -> Spy:
 async def made(
     migrated_database: Database, opa_server: str, lab: Targets, spy: Spy
 ) -> AsyncIterator[Rig]:
-    reads = handlers(Files(spy))
+    reads = carried(spy, lab.client)
     offered = rig(
         migrated_database,
         opa_server,
@@ -182,13 +183,19 @@ def test_any_text_without_a_nul_is_text_and_none_with_one(text: str) -> None:
     assert is_text(content) is ("\x00" not in text)
 
 
-def test_the_handlers_of_an_executor_that_reads_files_are_the_two_and_cannot_be_changed(
+def test_the_handlers_of_an_executor_with_targets_are_the_three_and_cannot_be_changed(
     lab: Targets,
 ) -> None:
+    async def keep(content: bytes) -> str:
+        return hashlib.sha256(content).hexdigest()
+
     files = Files(lab.client)
-    with_files = handlers(files)
-    assert sorted(with_files) == ["list_nodes", "read_file"] and READS == "read_file"
+    patches = Patches(lab.client, keep, validator_timeout_s=30)
+    with_files = handlers(files, patches)
+    assert sorted(with_files) == ["apply_config_patch", "list_nodes", "read_file"]
+    assert (READS, PATCHES) == ("read_file", "apply_config_patch")
     assert with_files["list_nodes"] is list_nodes and with_files["read_file"] == files.read
+    assert with_files["apply_config_patch"] == patches.patch
     assert sorted(HANDLERS) == ["list_nodes"]
     with pytest.raises(TypeError):
         with_files["query_logs"] = list_nodes  # type: ignore[index]
@@ -392,22 +399,23 @@ async def test_nothing_is_read_without_a_used_permit_for_the_call_or_on_a_path_n
         permit = permit_for(made, admitted, "read_file", {"node": "web", "path": "/etc/nginx/app"})
         asked = permit.call
         with pytest.raises(NoPermit, match=r"^not_allowed$"):
-            await files.read(permit, asked)
+            await files.read(permit, asked, unasked)
         permit.use()
         # Another call than the permit's, though one the tool could be given.
         other = check(of("read_file"), {"node": "web", "path": "/etc/nginx/nginx.conf"}, context)
         elsewhere = Call(asked.tool, "db", asked.args, asked.values)
         for call in (other, elsewhere):
             with pytest.raises(NoPermit, match=r"^not_allowed$"):
-                await files.read(permit, call)
+                await files.read(permit, call, unasked)
         # The permit's call with a path the rule does not pass.
         for path in ("/etc/ssl/private/server.key", "/etc/shadow", "/proc/1/environ", "/", ""):
             with pytest.raises(NoPermit, match=r"^not_allowed$"):
-                await files.read(permit, Call(asked.tool, asked.node, asked.args, {"path": path}))
+                other = Call(asked.tool, asked.node, asked.args, {"path": path})
+                await files.read(permit, other, unasked)
         assert spy.asked == []
         # The permit's call with the path its node resolved: read from the call it is given.
         acting = resolved(asked, context, "path", "/srv/webapp/releases/7/app.ini")
-        done = await files.read(permit, acting)
+        done = await files.read(permit, acting, unasked)
         assert (done.status, done.stdout.kept) == ("ok", b"[app]\nworkers = 2\n")
         assert spy.asked == [(WEB, "/srv/webapp/releases/7/app.ini", SHOWN + 1)]
     with made.sessions.call("agent", TOKEN, "call-2") as admitted:
@@ -415,10 +423,10 @@ async def test_nothing_is_read_without_a_used_permit_for_the_call_or_on_a_path_n
         listing = permit_for(made, admitted, "list_dir", {"node": "web", "path": "/etc/nginx"})
         listing.use()
         with pytest.raises(NoPermit, match=r"^not_allowed$"):
-            await files.read(listing, listing.call)
+            await files.read(listing, listing.call, unasked)
         nodes = permit_for(made, admitted, "list_nodes", {})
         with pytest.raises(NoPermit, match=r"^not_allowed$"):
-            await files.read(nodes, nodes.call)
+            await files.read(nodes, nodes.call, unasked)
         assert len(spy.asked) == 1
 
 
@@ -443,7 +451,7 @@ async def test_a_tool_of_another_shape_is_not_read_for(made: Rig, spy: Spy, shap
         permit = Permit(admitted, Recorded(1, allowed, call), None, RELEASE)
         permit.use()
         with pytest.raises(NoPermit, match=r"^not_allowed$"):
-            await files.read(permit, call)
+            await files.read(permit, call, unasked)
     assert spy.asked == []
 
 
@@ -456,7 +464,7 @@ async def test_the_failure_of_a_read_carries_nothing_of_the_client_s_error(
         permit = permit_for(made, admitted, "read_file", {"node": "web", "path": "/etc/nginx/app"})
         permit.use()
         with pytest.raises(Failure) as raised:
-            await files.read(permit, permit.call)
+            await files.read(permit, permit.call, unasked)
     failure = raised.value
     assert (failure.failure, failure.status) == ("incus_unavailable", 503)
     assert failure.__cause__ is None and failure.__context__ is None
@@ -468,5 +476,5 @@ async def test_a_handler_s_end_is_an_output_or_one_of_its_words(made: Rig, lab: 
     with made.sessions.call("agent", TOKEN, "call-1") as admitted:
         permit = permit_for(made, admitted, "read_file", {"node": "web", "path": "/etc/nginx/over"})
         permit.use()
-        done = await files.read(permit, permit.call)
+        done = await files.read(permit, permit.call, unasked)
     assert done == Done(status="error", error="too_large")

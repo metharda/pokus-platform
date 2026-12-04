@@ -17,7 +17,7 @@ from potka_executor.bundle import bundle_hash
 from potka_executor.errors import Failure
 from potka_executor.execute import InTarget
 from potka_executor.outputs import EMPTY, Stream
-from potka_executor.pipeline import Done, Known, NoPermit, Permit, Recorded
+from potka_executor.pipeline import Ask, Done, Known, NoPermit, Permit, Recorded
 from potka_executor.policy import Decision
 from potka_executor.sessions import Diagnosed
 from potka_incus import client as incus
@@ -149,6 +149,8 @@ async def test_a_command_runs_as_root_in_its_node_with_the_platform_s_environmen
             "keep": CAP,
             "count": COUNT,
             "environment": dict(ENVIRONMENT),
+            "user": 0,
+            "group": 0,
             "wait": 15 + 5 + GRACE,
         }
     ]
@@ -501,7 +503,7 @@ async def test_a_failure_knows_only_what_a_row_can_hold_and_a_handler_s_has_no_s
     assert (known.failure, known.status, str(known)) == ("output_lost", 503, "output_lost")
     assert known.body() == {"failure": "output_lost"} and "secret" not in repr(known)
 
-    async def handler(permit: Permit, call: Call) -> Done:
+    async def handler(permit: Permit, call: Call, ask: Ask) -> Done:
         raise Known("incus_unavailable", exit_code=3, outputs=(Stream.whole(b"a"), EMPTY))
 
     async with rig(migrated_database, opa_server, handlers={"list_nodes": handler}) as made:

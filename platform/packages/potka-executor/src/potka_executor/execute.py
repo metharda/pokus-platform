@@ -50,6 +50,11 @@ cannot be run, say that the target is unusable, as 125 does; any other
 status is the helper's own answer, given back as an ``error`` with the
 status for whoever asked to read.
 
+Only two kinds of helper are run, whoever asks: a question about the
+path of the permit's call, as root; and the validator of a path that a
+tool may patch in the call's node, as the user and the group that path
+names for it, which are never root's (`potka_executor.patch.validates`).
+
 A call that is ended from outside while its command runs does not end
 the command: it runs on in the target to its own limits, the thread
 waits for it and removes its records, and the pipeline closes the run.
@@ -70,6 +75,7 @@ from potka_tools.render import render
 from potka_executor import paths
 from potka_executor.errors import Failure, Word
 from potka_executor.outputs import Stream
+from potka_executor.patch import validates
 from potka_executor.pipeline import MAX_STATUS, Checked, Done, Helper, Known, NoPermit, Permit
 
 AT_THE_LIMIT: Final = (124, 137)
@@ -93,9 +99,11 @@ class Target(Protocol):
         keep: int,
         count: int,
         environment: dict[str, str],
+        user: int,
+        group: int,
         wait: int,
     ) -> incus.Capped:
-        """Run ARGV in the instance NAME and keep no more than KEEP bytes of each output."""
+        """Run ARGV in the instance NAME as USER and GROUP; no more than KEEP of an output."""
 
 
 def _stream(output: incus.Output) -> Stream:
@@ -201,20 +209,27 @@ class InTarget:
 
         Raises:
             NoPermit: The permit's work was not started, INSTANCE is not
-                the node of its call, or HELPER is no question about the
-                path of its call: nothing is run.
+                the node of its call, or HELPER is neither a question
+                about the path of its call, as root, nor the validator
+                of a path the call's tool may patch in that node, as
+                that path's user: nothing is run.
             Failure: As a command's; and ``target_unusable`` for a
                 helper that did not run to an answer of its own, with
                 its status and what it wrote.
         """
         call, run = permit.call, permit.admitted.run
         there = call.node is not None and instance == run.instances.get(call.node)
-        if not permit.used or not there or not paths.asks(call, helper.program):
+        question = paths.asks(call, helper.program) and (helper.uid, helper.gid) == (0, 0)
+        if not permit.used or not there or not (question or validates(call, run.context, helper)):
             # Never: the pipeline starts a helper for a call whose work it started, in its
-            # node, and the helper is a question about that call's own path.
+            # node, and the helper is a question about that call's own path, or the
+            # validator of a path its tool may patch there.
             raise NoPermit("not_allowed")
         wait = helper.timeout_s + helper.kill_after_s + self._grace_s
-        ran = await self._run(instance, wait, helper.argv, min(helper.keep, self._cap), self._count)
+        keep = min(helper.keep, self._cap)
+        ran = await self._run(
+            instance, wait, helper.argv, keep, self._count, user=helper.uid, group=helper.gid
+        )
         out, err = _stream(ran.stdout), _stream(ran.stderr)
         if ran.exit_code in NO_ANSWER:
             raise Known("target_unusable", exit_code=ran.exit_code, outputs=(out, err))
@@ -223,9 +238,19 @@ class InTarget:
         return Done(status="error", stdout=out, stderr=err, exit_code=ran.exit_code)
 
     async def _run(
-        self, instance: str, wait: int, argv: tuple[str, ...], keep: int, count: int
+        self,
+        instance: str,
+        wait: int,
+        argv: tuple[str, ...],
+        keep: int,
+        count: int,
+        *,
+        user: int = 0,
+        group: int = 0,
     ) -> incus.Capped:
         """Run ARGV in INSTANCE, off the event loop, and wait WAIT seconds for its end.
+
+        As root, unless USER and GROUP say who runs it.
 
         Raises:
             Failure: The client's error, as its word; or a status that
@@ -240,6 +265,8 @@ class InTarget:
             keep=keep,
             count=count,
             environment=dict(ENVIRONMENT),
+            user=user,
+            group=group,
             wait=wait,
         )
         ended: incus.Capped | None = None

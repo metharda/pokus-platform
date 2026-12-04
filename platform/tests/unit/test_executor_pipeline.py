@@ -22,6 +22,7 @@ from potka_executor.opa import Opa
 from potka_executor.orchestrator import Orchestrator
 from potka_executor.outputs import Stream
 from potka_executor.pipeline import (
+    Ask,
     Asked,
     Checked,
     Done,
@@ -334,7 +335,7 @@ async def test_a_handler_s_work_is_started_under_a_permit_recorded_and_counted_l
 async def test_a_mutating_handler_s_call_moves_both_budgets_counters(
     migrated_database: Database, opa_server: str
 ) -> None:
-    async def patch(permit: Permit, call: Call) -> Done:
+    async def patch(permit: Permit, call: Call, ask: Ask) -> Done:
         return Done(status="ok", stdout=Stream.whole(b"1 line changed\n"))
 
     async with rig(migrated_database, opa_server, handlers={"apply_config_patch": patch}) as made:
@@ -1348,7 +1349,7 @@ def logged(caplog: pytest.LogCaptureFixture) -> list[str]:
 async def test_a_handler_that_breaks_closes_the_run_and_leaves_its_row(
     migrated_database: Database, opa_server: str, caplog: pytest.LogCaptureFixture
 ) -> None:
-    async def broken(permit: Permit, call: Call) -> Done:
+    async def broken(permit: Permit, call: Call, ask: Ask) -> Done:
         raise RuntimeError("S3cret of-the-handler")
 
     async with rig(migrated_database, opa_server, handlers={"list_nodes": broken}) as made:
@@ -1406,7 +1407,7 @@ async def test_a_command_that_breaks_or_ends_as_no_command_can_closes_the_run(
 async def test_a_handler_s_end_with_a_command_s_status_or_check_closes_the_run(
     migrated_database: Database, opa_server: str, ends: Done
 ) -> None:
-    async def odd(permit: Permit, call: Call) -> Done:
+    async def odd(permit: Permit, call: Call, ask: Ask) -> Done:
         return ends
 
     async with rig(migrated_database, opa_server, handlers={"list_nodes": odd}) as made:

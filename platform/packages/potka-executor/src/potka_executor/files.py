@@ -38,7 +38,7 @@ from potka_tools.arguments import Call, path_arguments
 from potka_executor import paths
 from potka_executor.errors import Failure
 from potka_executor.outputs import Stream
-from potka_executor.pipeline import Done, NoPermit, Permit
+from potka_executor.pipeline import Ask, Done, NoPermit, Permit
 
 READS: Final = "read_file"
 """The handler's name, as the tool that reads a file gives it."""
@@ -56,6 +56,32 @@ class Reader(Protocol):
 
     def instance(self, name: str) -> incus.Instance:
         """The record of the instance NAME, when the project has it."""
+
+
+def content(client: Reader, instance: str, path: str, most: int) -> incus.File | Instead:
+    """The file at PATH in INSTANCE, or the model's word for what is there instead.
+
+    Args:
+        client: The Incus client of the executor's project.
+        instance: The instance.
+        path: The file's path, as its node resolved it.
+        most: The most bytes of it that are read.
+
+    Raises:
+        incus.IncusError: Incus did not answer, or not about a file: the
+            instance is not there, or what is at the path has no kind
+            Incus names.
+    """
+    try:
+        return client.read_file(instance, path, most=most)
+    except incus.NotFound:
+        # Incus says so of an instance that is gone, too: asked for, such a one raises.
+        client.instance(instance)
+        return "not_found"
+    except incus.WrongKind as wrong:
+        if wrong.found not in NO_FILES:
+            raise
+        return "not_a_file"
 
 
 def is_text(content: bytes) -> bool:
@@ -83,11 +109,12 @@ class Files:
         self._client: Final = client
         self._threads: Final = threads
 
-    async def read(self, permit: Permit, call: Call) -> Done:
+    async def read(self, permit: Permit, call: Call, ask: Ask) -> Done:
         """Read the file CALL names, in the node of CALL, under PERMIT.
 
         CALL is the permit's call with the path its node resolved: the
-        path is read from it, never from the permit's call.
+        path is read from it, never from the permit's call. Nothing is
+        run in the node for it: ASK is not used.
 
         Raises:
             NoPermit: The permit's work was not started; CALL is not the
@@ -108,7 +135,7 @@ class Files:
             # Never: the pipeline starts a call's own handler, for a tool that reads a file.
             raise NoPermit("not_allowed")
         # One byte more than is shown says whether the file is larger.
-        read = partial(self._read, instance, call.values[names[0]], shown + 1)
+        read = partial(content, self._client, instance, call.values[names[0]], shown + 1)
         file: incus.File | Instead | None = None
         try:
             file = await asyncio.get_running_loop().run_in_executor(self._threads, read)
@@ -125,22 +152,3 @@ class Files:
         if not is_text(file.content):
             return Done(status="error", error="not_text")
         return Done(status="ok", stdout=Stream.whole(file.content))
-
-    def _read(self, instance: str, path: str, most: int) -> incus.File | Instead:
-        """The file at PATH in INSTANCE, or the model's word for what is there instead.
-
-        Raises:
-            incus.IncusError: Incus did not answer, or not about a file:
-                the instance is not there, or what is at the path has no
-                kind Incus names.
-        """
-        try:
-            return self._client.read_file(instance, path, most=most)
-        except incus.NotFound:
-            # Incus says so of an instance that is gone, too: asked for, such a one raises.
-            self._client.instance(instance)
-            return "not_found"
-        except incus.WrongKind as wrong:
-            if wrong.found not in NO_FILES:
-                raise
-            return "not_a_file"

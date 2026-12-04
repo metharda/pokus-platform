@@ -17,7 +17,8 @@ from potka_tools.context import Context, NodeContext
 
 from potka_executor.files import READS, Files
 from potka_executor.outputs import Stream
-from potka_executor.pipeline import Done, Handler, Permit
+from potka_executor.patch import PATCHES, Patches
+from potka_executor.pipeline import Ask, Done, Handler, Permit
 
 
 def _node(node: NodeContext) -> dict[str, Any]:
@@ -46,7 +47,7 @@ def nodes_text(context: Context) -> bytes:
     return text.encode("ascii")
 
 
-async def list_nodes(permit: Permit, call: Call) -> Done:
+async def list_nodes(permit: Permit, call: Call, ask: Ask) -> Done:
     """The run's nodes as its registration names them: aliases, services, paths, endpoints.
 
     The answer is made from what the tools' checks hold of the run, which
@@ -59,6 +60,6 @@ HANDLERS: Final[Mapping[str, Handler]] = MappingProxyType({"list_nodes": list_no
 """The handlers that need nothing of a target, by the name a tool gives."""
 
 
-def handlers(files: Files) -> Mapping[str, Handler]:
-    """The handlers of an executor that reads its targets' files through FILES."""
-    return MappingProxyType({**HANDLERS, READS: files.read})
+def handlers(files: Files, patches: Patches) -> Mapping[str, Handler]:
+    """The handlers of an executor that reads files through FILES and patches through PATCHES."""
+    return MappingProxyType({**HANDLERS, READS: files.read, PATCHES: patches.patch})

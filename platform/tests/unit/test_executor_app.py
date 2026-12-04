@@ -24,15 +24,14 @@ from hypothesis import strategies as st
 from potka_core.server import PEER
 from potka_executor.app import AgentCall, Probe, Probed, read
 from potka_executor.errors import Detail, Failure, Refused, Word
-from potka_executor.files import Files
-from potka_executor.handlers import handlers, nodes_text
+from potka_executor.handlers import nodes_text
 from potka_executor.release import Release
 from potka_executor.results import Result
 from potka_executor.sessions import context_of
 from potka_executor.settings import BODY_LIMIT
 from potka_incus.inside import Ended
 from potka_testing.contract import Database
-from potka_testing.executor import AGENT, ORCHESTRATOR, OTHERS, Served, served, targets
+from potka_testing.executor import AGENT, ORCHESTRATOR, OTHERS, Served, carried, served, targets
 from potka_testing.opa import BUNDLE
 from potka_testing.pipelines import MIGRATOR
 from potka_testing.records import insert_run
@@ -1546,7 +1545,7 @@ async def test_a_file_s_text_is_the_result_of_the_tool_that_reads_one_and_a_link
         inside.mkdir("/etc/ssl/private")
         inside.write("/etc/ssl/private/server.key", b"S3cret\n")
         inside.link("/etc/nginx/key", "/etc/ssl/private/server.key")
-        reads = handlers(Files(lab.client))
+        reads = carried(lab.client)
         offered = served(migrated_database, opa_server, commands=lab.runner(), handlers=reads)
         async with offered as service:
             assert await service.executor.started()
@@ -1568,6 +1567,59 @@ async def test_a_file_s_text_is_the_result_of_the_tool_that_reads_one_and_a_link
             asked = [ran.argv[3:5] for ran in lab.ran(INSTANCES["web"])]
             assert asked == [("realpath", "-e"), ("realpath", "-e"), ("realpath", "-m")]
             assert service.made.counts() == (2, 2, 4)
+
+
+async def test_a_patch_stands_when_its_check_passes_and_is_put_back_when_it_fails(
+    migrated_database: Database, opa_server: str
+) -> None:
+    path = "/etc/nginx/sites-available/default"
+    site = "server {\n    listen 80;\n}\n"
+    wrong = {"label": "config.wrong_value", "confidence": 8 / 9}
+
+    def change(old: str, new: str) -> dict[str, str]:
+        diff = f"@@ -2 +2 @@\n-    listen {old};\n+    listen {new};\n"
+        return {"node": "web", "path": path, "diff": diff}
+
+    with targets() as lab:
+        inside = lab.fake.instance("bench", INSTANCES["web"]).inside
+        inside.mkdir("/etc/nginx/sites-available")
+        inside.write(path, site.encode(), uid=0, gid=33, mode=0o640)
+        patches = carried(lab.client)
+        offered = served(migrated_database, opa_server, commands=lab.runner(), handlers=patches)
+        async with offered as service:
+            assert await service.executor.started()
+            offer = target(tools=[*TOOLS, "apply_config_patch"])
+            assert (await service.api.post("/targets", content=offer)).status_code == 201
+            stated = await service.api.put(f"/targets/{RUN}/diagnosis", content=json.dumps(wrong))
+            assert stated.status_code == 204
+            for number in (1, 2):
+                await service.made.fake.decide(number, "approved")
+            call = agent_call("apply_config_patch", change("80", "8080"), META)
+            answer = await service.agent.post("/tool-calls", content=call)
+            result = answer.json()
+            assert (answer.status_code, result["status"], result["error"]) == (200, "ok", None)
+            told = json.loads(result["stdout"])
+            assert (told["path"], told["hunks"], told["checked"]) == (path, 1, True)
+            assert (result["stderr"], result["exit_code"], result["truncated"]) == ("", None, False)
+            patched = site.replace("80", "8080").encode()
+            file = inside.nodes[path]
+            assert (file.content, file.uid, file.gid, file.mode) == (patched, 0, 33, 0o640)
+            # A check that fails: the file is as it was before this patch, and the model is
+            # told the validator's line about it and no other.
+            said_of_it = f"nginx: [emerg] invalid port in {path}:2\nS3cret of another file\n"
+            lab.ends["nginx", "-t"] = Ended(1, b"", said_of_it.encode())
+            again = agent_call("apply_config_patch", change("8080", "80800"), META, ident="call-2")
+            refused = await service.agent.post("/tool-calls", content=again)
+            told = refused.json()
+            assert (refused.status_code, told["status"]) == (200, "error")
+            assert told["error"]["code"] == "validation_failed"
+            assert told["stderr"] == f"nginx: [emerg] invalid port in {path}:2\n"
+            assert "S3cret" not in refused.text and inside.nodes[path].content == patched
+            # Each patch had its path resolved and its check run, as the path's user.
+            ran = [(done.argv[3:5], done.user) for done in lab.ran(INSTANCES["web"])]
+            assert ran == [(("realpath", "-e"), 0), (("nginx", "-t"), 33)] * 2
+            # A question, a check and the handler's own work, for each call.
+            assert service.made.counts() == (2, 2, 6)
 
 
 async def test_a_target_that_is_unusable_closes_its_run_and_no_other(

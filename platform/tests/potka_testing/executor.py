@@ -37,7 +37,11 @@ from potka_db.calls import Records
 from potka_db.connection import engine
 from potka_executor.app import Executor, Probe, Probed, applications
 from potka_executor.execute import InTarget
+from potka_executor.files import Files
+from potka_executor.handlers import handlers
 from potka_executor.orchestrator import Orchestrator
+from potka_executor.patch import Patches
+from potka_executor.pipeline import Handler
 from potka_executor.release import Release
 from potka_incus import client as incus
 from potka_incus.fake import URL, FakeIncus
@@ -135,6 +139,29 @@ class Targets:
 
     def runner(self) -> InTarget:
         return InTarget(self.client, artifact_cap_bytes=CAP, count_limit_bytes=COUNT, grace_s=GRACE)
+
+
+def carried(
+    reader: Any, writer: Any = None, *, validator_timeout_s: int = 30
+) -> Callable[[Orchestrator], Mapping[str, Handler]]:
+    """What makes a service's handlers for a pipeline of the tests, of the pipeline's orchestrator.
+
+    Args:
+        reader: The Incus client the tool that reads a file reads through.
+        writer: The one the tool that patches a file reads and writes
+            through; READER without one.
+        validator_timeout_s: The seconds a path's validator has.
+    """
+
+    def made(orchestrator: Orchestrator) -> Mapping[str, Handler]:
+        patches = Patches(
+            reader if writer is None else writer,
+            orchestrator.artifact,
+            validator_timeout_s=validator_timeout_s,
+        )
+        return handlers(Files(reader), patches)
+
+    return made
 
 
 @contextlib.contextmanager

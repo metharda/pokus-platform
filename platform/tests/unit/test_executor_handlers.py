@@ -12,6 +12,7 @@ from potka_executor.pipeline import Permit, Recorded
 from potka_executor.policy import Decision
 from potka_executor.sessions import Sessions
 from potka_testing.opa import BUNDLE
+from potka_testing.pipelines import unasked
 from potka_testing.registrations import (
     INSTANCES,
     PROBE_CLIENT,
@@ -45,7 +46,7 @@ def permit() -> Iterator[Permit]:
 
 
 async def test_the_nodes_are_listed_as_the_run_s_registration_names_them(permit: Permit) -> None:
-    done = await list_nodes(permit, permit.call)
+    done = await list_nodes(permit, permit.call, unasked)
     assert (done.status, done.exit_code, done.error, done.post_check) == ("ok", None, None, None)
     assert (done.stderr.kept, done.stdout.cut) == (b"", False)
     # The same text as is measured when the run is registered.
@@ -73,7 +74,7 @@ async def test_the_nodes_are_listed_as_the_run_s_registration_names_them(permit:
 async def test_the_listing_names_no_instance_and_is_plain_text_within_the_tool_s_limit(
     permit: Permit,
 ) -> None:
-    text = (await list_nodes(permit, permit.call)).stdout.kept
+    text = (await list_nodes(permit, permit.call, unasked)).stdout.kept
     assert text.isascii() and text.endswith(b"}\n")
     for name in (*INSTANCES.values(), PROBE_CLIENT, TOKEN, "instance", "validator", "nginx -t"):
         assert name.encode() not in text
