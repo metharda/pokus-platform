@@ -167,7 +167,7 @@
     argv: [docker, ps, --all]
 
 - name: apply_config_patch
-  version: 2
+  version: 3
   description: "Change a configuration file of a node with a unified diff. The file is checked afterwards and put back as it was when the check fails. Only the paths list_nodes names as patchable can be changed."
   risk: medium
   mutating: true
@@ -223,7 +223,7 @@
     argv: [df, --human-readable, "--output=target,pcent,avail", /var/log]
 
 - name: remove_file
-  version: 2
+  version: 3
   description: "Delete one file below /tmp, /var/tmp or /var/cache on a node. Directories are not deleted, and a file that is not there is an error."
   risk: medium
   mutating: true

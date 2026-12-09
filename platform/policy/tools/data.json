@@ -10,7 +10,7 @@
     ],
     "mutating": true,
     "risk": "medium",
-    "version": 2
+    "version": 3
   },
   "check_disk_usage": {
     "applicable_categories": [],
@@ -116,7 +116,7 @@
     "applicable_categories": [],
     "mutating": false,
     "risk": "read",
-    "version": 1
+    "version": 2
   },
   "list_failed_units": {
     "applicable_categories": [],
@@ -197,7 +197,7 @@
     "applicable_categories": [],
     "mutating": false,
     "risk": "read",
-    "version": 1
+    "version": 2
   },
   "reboot": {
     "applicable_categories": [],
@@ -224,7 +224,7 @@
     ],
     "mutating": true,
     "risk": "medium",
-    "version": 2
+    "version": 3
   },
   "remove_package": {
     "applicable_categories": [],

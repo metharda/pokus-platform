@@ -10,7 +10,7 @@ last_verified: {date: null, rc: null, by: null}
 
 # The tools a model may call
 
-Version 3 of the tool registry, content hash `e1042aa582628579511ea5e44c3cc937200f4315c6dc7c8e7787e74f35089510`.
+Version 4 of the tool registry, content hash `bf112b26368e5bbbc639006860b6174699937eb24ab6632fcb2af5a0d6159584`.
 
 A tool runs one command, element by element as its entry writes it and never through a shell, or is carried out by a handler of the executing service. Some tools run a second command afterwards, which shows what the first one did. In a command, a name in braces is the argument of that name, and an element written as `{"literal": ...}` is taken as it is, braces and all.
 
@@ -127,7 +127,7 @@ Send an HTTP request to one of a node's endpoints from the probe client, and sho
 
 List a directory of a node, hidden entries included, with sizes, owners and modes.
 
-- Risk: read. Version of the entry: 1.
+- Risk: read. Version of the entry: 2.
 - Runs in the node: `["ls", "-l", "--all", "--time-style=long-iso", "--", "{path}"]`. Ended after 15 s and killed 5 s later; at most 32768 bytes of each output stream are given back.
 
 | Argument | Type | Required | Rule | Description |
@@ -253,7 +253,7 @@ Show how one measure of a node developed over the last while.
 
 Read a text file of a node. Only the paths list_nodes names as readable can be read.
 
-- Risk: read. Version of the entry: 1.
+- Risk: read. Version of the entry: 2.
 - Carried out by the handler `read_file`; at most 65536 bytes are given back.
 
 | Argument | Type | Required | Rule | Description |
@@ -304,7 +304,7 @@ Show the last journal lines of a service on a node.
 
 Change a configuration file of a node with a unified diff. The file is checked afterwards and put back as it was when the check fails. Only the paths list_nodes names as patchable can be changed.
 
-- Risk: medium. Version of the entry: 2.
+- Risk: medium. Version of the entry: 3.
 - Fits the diagnoses: `config.syntax_error`, `config.wrong_value`, `container.crash_loop`, `database.access_denied`, `database.connections_exhausted`, `network.dns_failure`.
 - Carried out by the handler `apply_config_patch`; at most 16384 bytes are given back.
 
@@ -388,7 +388,7 @@ Have nginx on a node load its configuration again without stopping.
 
 Delete one file below /tmp, /var/tmp or /var/cache on a node. Directories are not deleted, and a file that is not there is an error.
 
-- Risk: medium. Version of the entry: 2.
+- Risk: medium. Version of the entry: 3.
 - Fits the diagnoses: `resource.disk_full`, `resource.inodes_exhausted`.
 - Runs in the node: `["rm", "--", "{path}"]`. Ended after 30 s and killed 5 s later; at most 8192 bytes of each output stream are given back.
 - Checked afterwards by: `["df", "--human-readable", "--output=target,pcent,avail", "/tmp", "/var/tmp", "/var/cache"]`.

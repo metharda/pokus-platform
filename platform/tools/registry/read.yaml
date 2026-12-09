@@ -56,7 +56,7 @@
     max_output_bytes: 65536
 
 - name: read_file
-  version: 1
+  version: 2
   description: "Read a text file of a node. Only the paths list_nodes names as readable can be read."
   risk: read
   mutating: false
@@ -68,7 +68,7 @@
   max_output_bytes: 65536
 
 - name: list_dir
-  version: 1
+  version: 2
   description: "List a directory of a node, hidden entries included, with sizes, owners and modes."
   risk: read
   mutating: false
