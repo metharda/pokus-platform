@@ -19,9 +19,10 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
-from potka_core.logging import JSONFormatter, log_context, setup_logging
+from potka_core.logging import QUIET, JSONFormatter, log_context, setup_logging
 from potka_core.restricted import Restricted
 from pydantic import SecretStr
 
@@ -45,6 +46,9 @@ def capture(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(sys, "unraisablehook", sys.unraisablehook)
     monkeypatch.setattr(warnings, "showwarning", warnings.showwarning)
     level = root.level
+    for name in QUIET:
+        quiet = logging.getLogger(name)
+        monkeypatch.setattr(quiet, "level", quiet.level)
 
     def records() -> list[dict[str, Any]]:
         out, err = capsys.readouterr()
@@ -219,6 +223,36 @@ def test_setup_replaces_the_root_handlers(capture: Any) -> None:
     assert len(root.handlers) == 1
     assert isinstance(root.handlers[0].formatter, JSONFormatter)
     assert old not in root.handlers
+
+
+@pytest.mark.parametrize("level", [logging.DEBUG, logging.INFO])
+def test_the_http_clients_write_no_request_and_still_their_warnings(
+    capture: Any, level: int
+) -> None:
+    setup_logging("exec", level)
+    # A port nothing listens on: httpcore's debug lines would name it and the refusal's message.
+    with pytest.raises(httpx.ConnectError):
+        httpx.get("http://127.0.0.1:9/1.0/instances/web-01/exec", timeout=5)
+    with httpx.Client(transport=httpx.MockTransport(lambda _: httpx.Response(200))) as client:
+        assert client.post("http://localhost/1.0/instances/web-01/exec").status_code == 200
+    logging.getLogger("httpx").warning("a warning")
+    logging.getLogger("httpcore").error("an error")
+    logging.getLogger("potka").info("a line of the service")
+    assert [(line["logger"], line["message"]) for line in capture()] == [
+        ("httpx", "a warning"),
+        ("httpcore", "an error"),
+        ("potka", "a line of the service"),
+    ]
+    assert QUIET == ("httpx", "httpcore")
+
+
+def test_the_http_clients_write_from_the_level_when_it_is_higher(capture: Any) -> None:
+    setup_logging("exec", logging.ERROR)
+    logging.getLogger("httpx").warning("a warning")
+    logging.getLogger("httpcore.connection").error("an error")
+    assert [(line["logger"], line["message"]) for line in capture()] == [
+        ("httpcore.connection", "an error")
+    ]
 
 
 def test_an_uncaught_exception_is_logged_without_its_message(capture: Any) -> None:
