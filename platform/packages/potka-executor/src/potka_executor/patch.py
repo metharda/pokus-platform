@@ -116,10 +116,13 @@ def entry_of(node: NodeContext, path: str) -> Patchable | None:
 
 
 def rules(entry: Patchable) -> tuple[object, ...]:
-    """What a patch at ENTRY is held to: its format, its directives, its validator and its user."""
+    """What a patch at ENTRY is held to: its format, its directives, its validator and its user.
+
+    The directives are a set: two lists of the same names are the same rules.
+    """
     return (
         entry.format,
-        entry.directives,
+        None if entry.directives is None else frozenset(entry.directives),
         entry.validator,
         entry.validator_uid,
         entry.validator_gid,

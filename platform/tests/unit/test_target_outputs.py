@@ -60,8 +60,15 @@ def test_a_file_of_another_form_is_refused(raw: bytes) -> None:
         outputs.parse("case", raw)
 
 
+EMPTY = ("realpath-endless", "realpath-m-endless")
+"""The kept outputs with nothing written: the two of a program that ``timeout`` ended."""
+
+
 def test_every_kept_output_of_the_repository_has_the_form() -> None:
     for name in outputs.names():
         kept = outputs.output(name)
-        # Only a program that ``timeout`` ended is kept with nothing written.
-        assert kept.name == name and (kept.content or kept.status == 124), name
+        assert kept.name == name, name
+        if name in EMPTY:
+            assert (kept.content, kept.status) == (b"", 124), name
+        else:
+            assert kept.content, name

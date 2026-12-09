@@ -424,8 +424,11 @@ RECORDED = {
     "realpath-m-endless": ("-m", f"{LAB}/grow"),
 }
 """The option and the path each kept answer was recorded for, under ``timeout``."""
+QUOTES = f"{LAB}/real/" + "/".join(["'" * 254 + "$"] * 15)
+"""A long path of quotes, each of which the real program writes as four bytes."""
 NOT_FROM_THE_FILES = {
     "realpath-quoted": ("-e", f"{LAB}/real/a b"),
+    "realpath-quoted-long": ("-e", QUOTES),
     "realpath-invalid-option": ("-x", f"{LAB}/real"),
 }
 """Kept answers of the real program that the files do not give: a test scripts them."""

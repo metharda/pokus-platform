@@ -6,6 +6,7 @@ import pytest
 from potka_core import places
 from potka_core.places import (
     holds_command_place,
+    holds_systemd_directory,
     in_command_place,
     in_systemd_directory,
     is_unit_file,
@@ -131,3 +132,59 @@ def test_a_directory_of_systemd_s_and_everything_below_it_is_systemd_s(path: str
 )
 def test_a_name_that_only_holds_systemd_is_not_systemd_s(path: str) -> None:
     assert not in_systemd_directory(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/usr/local/lib",
+        "/usr/local/share",
+        "/usr/share",
+        "/usr/local",
+        "/etc/xdg",
+        "/etc",
+        "/home",
+        "/home/app",
+        "/home/app/.config",
+        "/home/app/.local",
+        "/home/app/.local/share",
+        "/root",
+        "/root/.config",
+        "/root/.local/share",
+        "/run/user",
+        "/run/user/1000",
+    ],
+)
+def test_a_directory_above_a_directory_of_systemd_s_holds_one(path: str) -> None:
+    assert holds_systemd_directory(path)
+    assert not in_systemd_directory(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/app",
+        "/etc/nginx",
+        "/usr/local/bin",
+        "/home/app/site",
+        "/home/app/.configs",
+        "/home/app/.local/state",
+        "/home/app/.config/nginx",
+        "/root/notes",
+        "/rootx",
+        "/run/user/1000/app",
+        "/run/users",
+        "/usr/local/lib/systemd",
+        "/etc/xdg/systemd/user",
+    ],
+)
+def test_another_directory_holds_none_of_systemd_s(path: str) -> None:
+    assert not holds_systemd_directory(path)
+
+
+def test_every_directory_above_one_of_systemd_s_holds_it() -> None:
+    for place in places.SYSTEMD_DIRECTORIES:
+        assert place.endswith("/systemd") and in_systemd_directory(place)
+        parts = place.split("/")
+        for depth in range(2, len(parts)):
+            assert holds_systemd_directory("/".join(parts[:depth])), place

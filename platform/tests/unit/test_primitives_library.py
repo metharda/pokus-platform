@@ -389,7 +389,7 @@ def test_every_kept_output_is_named_where_tests_read_it_and_none_is_confirmed_by
     # Written by hand, but for what one program answered outside a target.
     recorded = [name for name in outputs.names() if name not in outputs.manual()]
     assert recorded == [name for name in outputs.names() if name.startswith("realpath-")]
-    assert (len(outputs.manual()), len(recorded)) == (35, 26)
+    assert (len(outputs.manual()), len(recorded)) == (35, 27)
     assert outputs.unconfirmed() == outputs.names()
 
 

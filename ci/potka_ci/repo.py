@@ -66,7 +66,8 @@ def git(root: Path, args: Sequence[str]) -> str:
         Standard output.
 
     Raises:
-        GitError: git exited with a non-zero status.
+        GitError: git exited with a non-zero status; the message quotes git's
+            standard error, every line of it, on one line.
     """
     return git_bytes(root, args).decode("utf-8", errors="replace")
 
@@ -83,7 +84,7 @@ def git_bytes(root: Path, args: Sequence[str]) -> bytes:
 
     Raises:
         GitError: git exited with a non-zero status; the message quotes git's
-            standard error on one line.
+            standard error, every line of it, on one line.
     """
     done = _run(root, args)
     if done.returncode != 0:

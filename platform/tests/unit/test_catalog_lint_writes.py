@@ -25,6 +25,7 @@ IN_A_PLACE = "it lies in a place whose files are run, or name commands that are 
 HOLDS_A_PLACE = "it holds a place whose files are run, or name commands that are run"
 A_UNIT = "it is a unit of systemd, or a file of a unit's additions"
 SYSTEMD_S = "it lies in a directory of systemd's, named systemd"
+HOLDS_SYSTEMD_S = "it holds a directory of systemd's"
 NO_TEXT = "it must give its node and its path, each as text"
 NOT_NORMAL = "its path is no absolute path in its normal form"
 # A readable directory of the fixture's database node, and a unit's file in it.
@@ -148,6 +149,12 @@ def test_the_rule_asks_the_one_list_of_directives(
         ("/usr/local/lib/systemd", SYSTEMD_S),
         ("/etc/xdg/systemd/user", SYSTEMD_S),
         ("/home/fixture/.config/systemd/user", SYSTEMD_S),
+        ("/usr/local/lib", HOLDS_SYSTEMD_S),
+        ("/etc/xdg", HOLDS_SYSTEMD_S),
+        ("/home/fixture/.config", HOLDS_SYSTEMD_S),
+        ("/home/fixture", HOLDS_SYSTEMD_S),
+        ("/root", HOLDS_SYSTEMD_S),
+        ("/usr/local", HOLDS_SYSTEMD_S),
     ],
 )
 def test_no_patchable_path_is_a_unit_or_in_or_above_a_place_whose_files_are_run(

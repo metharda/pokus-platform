@@ -341,6 +341,10 @@ def test_a_path_s_rules_are_its_format_its_list_its_validator_and_its_users() ->
 
     nginx_s = patchable.nginx("/etc/nginx")
     assert held({**nginx_s, "path": "/srv/other"}) == held(nginx_s)
+    # The same names in another order are the same list.
+    assert len(nginx_s["directives"]) > 1
+    turned = {**nginx_s, "directives": list(reversed(nginx_s["directives"]))}
+    assert held(turned) == held(nginx_s)
     for other in (
         {**patchable.plain("/etc/nginx", NGINX_T)},
         {**nginx_s, "directives": ["listen"]},

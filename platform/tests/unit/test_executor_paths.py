@@ -30,7 +30,7 @@ from potka_testing.registrations import INSTANCES, PROBE_CLIENT, REGISTRY, RUN, 
 from potka_testing.tool_context import context
 from potka_testing.tools import handler, http_probe, remove_file, restart_service, tool
 from potka_tools.arguments import Call, check, resolved
-from potka_tools.registry import Tool
+from potka_tools.registry import PATH_MAX, Tool
 
 pytestmark = pytest.mark.anyio
 RELEASE = bundle_hash(BUNDLE)
@@ -235,7 +235,7 @@ async def test_a_tool_with_a_path_acts_on_what_its_node_resolved_and_the_check_h
     result = await made.agent("list_dir", {"node": "web", "path": "/etc/nginx/current"})
     assert (result.status, result.error, result.stdout) == ("ok", None, "active\n")
     ((helper, where),) = made.runner.helped
-    assert helper == Helper(("realpath", "-e", "--", "/etc/nginx/current"), 10, 5, 8192)
+    assert helper == Helper(("realpath", "-e", "--", "/etc/nginx/current"), 10, 5, 16640)
     assert helper.argv == (*CHECK, "/etc/nginx/current") and where == WEB
     ((command, instance),) = made.runner.started
     assert command.argv == (*LIST, "/srv/webapp/releases/7") and instance == WEB
@@ -345,8 +345,8 @@ async def test_a_path_that_is_not_there_is_the_model_s_error_and_says_nothing_of
     assert result.error is not None and result.error.model_dump() == NOT_FOUND
     # Two questions were asked of the node, and nothing of the tool was started.
     first, second = made.runner.helped
-    assert first == (Helper(("realpath", "-e", "--", "/etc/nginx/current"), 10, 5, 8192), WEB)
-    assert second == (Helper(("realpath", "-m", "--", "/etc/nginx/current"), 10, 5, 8192), WEB)
+    assert first == (Helper(("realpath", "-e", "--", "/etc/nginx/current"), 10, 5, 16640), WEB)
+    assert second == (Helper(("realpath", "-m", "--", "/etc/nginx/current"), 10, 5, 16640), WEB)
     assert made.runner.started == []
     resolved, would = made.rows("executions")
     assert (resolved["argv"][3:5], resolved["status"], resolved["exit_code"]) == (
@@ -438,6 +438,17 @@ USAGE = outputs.output("realpath-invalid-option")
 """What the real program says of an option it does not have: status 1, two lines."""
 QUOTED = outputs.output("realpath-quoted")
 """What it says of a name with a space that is not there: the name in quotes."""
+QUOTED_LONG = outputs.output("realpath-quoted-long")
+"""What it says of a long name of quotes that is not there: each quote in four bytes."""
+
+
+def test_the_program_s_words_for_the_longest_path_a_call_names_are_kept_whole() -> None:
+    # Each ' of a path is written '\'' in the line of errors: four bytes.
+    longest = len(b"realpath: ''") + 4 * PATH_MAX + len(b": ") + max(map(len, paths.CANNOT)) + 1
+    assert longest <= paths.KEEP
+    ended = QUOTED_LONG.ended()
+    assert 2 * PATH_MAX < len(ended.stderr) <= paths.KEEP
+    assert paths.cannot(ended.stdout, ended.stderr)
 
 
 def test_the_program_s_own_words_for_what_it_cannot_resolve_are_read_and_no_other() -> None:

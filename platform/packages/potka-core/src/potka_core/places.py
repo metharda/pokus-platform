@@ -4,11 +4,16 @@ One list for everything that keeps a written file from becoming a command
 without anything else being asked: the fault primitives that write a file,
 and the catalog lint's rule on the paths a tool may patch. The list is of
 the places that are known, and no proof: that a file elsewhere is read by
-nothing that runs what it says is its author's to hold.
+nothing that runs what it says is its author's to hold. The names of
+systemd's units and directories below are the lint's alone: a fault writes
+where its scenario's author declared, and is held to the list.
 
 A unit file is told by its name wherever it lies, and so is a directory of
 systemd's: systemd reads units from more directories than a list can hold,
-and every one of them lies in a directory named ``systemd``.
+and every one of them lies in a directory named ``systemd``. A directory
+above one is told by the directories systemd's own documentation names:
+the system's, and in every home and every user's runtime directory, the
+user's.
 """
 
 from __future__ import annotations
@@ -59,6 +64,20 @@ _UNITS: Final = tuple(f".{kind}" for kind in UNIT_KINDS)
 # and <kind>.d (in a directory of systemd's) those read as every such unit's own.
 _ADDITIONS: Final = tuple(f".{kind}.d" for kind in UNIT_KINDS)
 _EVERY_UNIT_S: Final = frozenset(f"{kind}.d" for kind in UNIT_KINDS)
+# The directories of systemd's that hold units, the system's: each is named systemd.
+SYSTEMD_DIRECTORIES: Final = (
+    "/etc/systemd",
+    "/etc/xdg/systemd",
+    "/lib/systemd",
+    "/run/systemd",
+    "/usr/lib/systemd",
+    "/usr/local/lib/systemd",
+    "/usr/local/share/systemd",
+    "/usr/share/systemd",
+)
+# Below a home, a user's units are in .config/systemd and .local/share/systemd: these
+# directories of a home are above one, and so is the home.
+_ABOVE_IN_A_HOME: Final = ("", "/.config", "/.local", "/.local/share")
 
 
 def in_command_place(path: str) -> bool:
@@ -116,3 +135,30 @@ def in_systemd_directory(path: str) -> bool:
         True when a part of the path is ``systemd``.
     """
     return "systemd" in path.split("/")
+
+
+def holds_systemd_directory(path: str) -> bool:
+    """Whether a directory of systemd's that holds units lies below PATH.
+
+    Args:
+        path: An absolute path in its normal form, not ``/``.
+
+    Returns:
+        True when PATH is a directory above one of `SYSTEMD_DIRECTORIES`;
+        is ``/home``, a home (``/root``, ``/home/<user>``) or its
+        ``.config``, ``.local`` or ``.local/share``; or is ``/run/user`` or
+        a user's runtime directory (``/run/user/<uid>``), which holds
+        ``systemd``.
+    """
+    if any(place.startswith(path + "/") for place in SYSTEMD_DIRECTORIES):
+        return True
+    parts = path.split("/")
+    if path in ("/home", "/run/user") or (parts[1:3] == ["run", "user"] and len(parts) == 4):
+        return True
+    if parts[1] == "root":
+        home = "/root"
+    elif parts[1] == "home" and len(parts) > 2:
+        home = "/".join(parts[:3])
+    else:
+        return False
+    return path[len(home) :] in _ABOVE_IN_A_HOME

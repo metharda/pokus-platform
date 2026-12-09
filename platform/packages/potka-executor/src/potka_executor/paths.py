@@ -66,7 +66,7 @@ from typing import Final, Literal
 
 from potka_tools.arguments import ArgumentError, Call, path_arguments, resolved
 from potka_tools.context import Context
-from potka_tools.registry import Tool
+from potka_tools.registry import PATH_MAX, Tool
 
 How = Literal["whole", "directory"]
 """What of a tool's path the target resolves: all of it, or the directory of its last name."""
@@ -85,8 +85,12 @@ WOULD: Final = ("realpath", "-m", "--")
 """The command that says where a path would lead, whatever of it exists."""
 TIMEOUT_S: Final = 10
 KILL_AFTER_S: Final = 5
-KEEP: Final = 8192
-"""The most bytes kept of the command's outputs: twice the longest path Linux opens.
+KEEP: Final = 4 * PATH_MAX + 256
+"""The most bytes kept of the command's outputs: four times the longest path a call names.
+
+The program quotes a path it cannot resolve in its line of errors, and
+writes each ``'`` of it as four bytes, so the line is up to four times
+the path, with the program's own words.
 
 An answer that is longer is cut, and a cut answer is none: the target is
 unusable.

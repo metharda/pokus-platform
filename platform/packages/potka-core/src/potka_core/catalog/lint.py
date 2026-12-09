@@ -94,8 +94,8 @@ The rules:
     (`potka_core.directives`). And no patchable path, of either format, is
     a unit of systemd or a file of a unit's additions, lies in a place
     whose files are run or name commands that are run, lies in a
-    directory named ``systemd``, or is a directory above such a place
-    (`potka_core.places`). That nothing else runs what
+    directory named ``systemd``, or is a directory above such a place or
+    above a directory of systemd's (`potka_core.places`). That nothing else runs what
     a patch writes at a ``plain`` path is the description's own statement.
 ``written``
     Every ``file.write`` and ``file.mutate`` step of a scenario's
@@ -197,6 +197,7 @@ from potka_core.directives import never
 from potka_core.images import GoldenImages, alias_segment, load_table
 from potka_core.places import (
     holds_command_place,
+    holds_systemd_directory,
     in_command_place,
     in_systemd_directory,
     is_unit_file,
@@ -827,6 +828,8 @@ def _patchable(catalog: Catalog) -> Iterator[Finding]:
                     problems.append(
                         "it holds a place whose files are run, or name commands that are run"
                     )
+                elif holds_systemd_directory(entry.path):
+                    problems.append("it holds a directory of systemd's")
                 for problem in problems:
                     yield Finding(
                         f"{BLUEPRINTS}/{name}.yaml",
