@@ -28,6 +28,8 @@ and the check of a patch.
   ``xslt_stylesheet`` names a stylesheet, which can write files.
   ``fastcgi_param``, ``scgi_param`` and ``uwsgi_param`` name the script or
   the module that another server runs.
+- ``user`` names the account the workers run as: as root, everything any
+  directive does is done as root.
 
 The rule is by name and refuses more than it must (a switch like
 ``rewrite_log``, a cookie's ``proxy_cookie_path``): a name that looks
@@ -58,6 +60,7 @@ NAMES: Final = frozenset(
         "scgi_param",
         "ssl_engine",
         "state",
+        "user",
         "uwsgi_param",
         "working_directory",
         "xslt_stylesheet",

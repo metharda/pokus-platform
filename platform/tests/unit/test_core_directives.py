@@ -29,9 +29,9 @@ RUN = [
     "exec", "exec_push", "exec_pull", "exec_static", "exec_publish",
     "passenger_root", "passenger_ruby",
     "modsecurity", "modsecurity_rules", "modsecurity_rules_file", "modsecurity_rules_remote",
-    "xslt_stylesheet", "fastcgi_param", "scgi_param", "uwsgi_param",
+    "xslt_stylesheet", "fastcgi_param", "scgi_param", "uwsgi_param", "user",
 ]  # fmt: skip
-"""Names of directives that name what is read as configuration, loaded or run."""
+"""Names of directives that name what is read as configuration, loaded or run, or who runs it."""
 MAY_BE_LISTED = [
     "listen", "server", "server_name", "location", "root", "index", "return", "rewrite",
     "proxy_pass", "proxy_set_header", "proxy_read_timeout", "proxy_store_access", "upstream",
@@ -42,7 +42,7 @@ MAY_BE_LISTED = [
     "included", "load_modules", "ssl_engines", "cache_path_x", "paths", "pathway", "xpath",
     "ssl_certificate", "ssl_certificate_keys", "certificate_key", "environment", "envs",
     "mrubyx", "modsecurity2", "xslt_types", "client_body_buffer_size",
-    "fastcgi_split_path_info",
+    "fastcgi_split_path_info", "users", "user_agent", "userid", "auth_pam_service_name",
 ]  # fmt: skip
 """Names a list may hold: none of them is refused, however close to one that is."""
 
@@ -63,7 +63,7 @@ def test_the_rule_is_these_names_endings_and_modules_and_no_others() -> None:
     assert sorted(directives.NAMES) == [
         "client_body_in_file_only", "dav_methods", "env", "fastcgi_param",
         "google_perftools_profiles", "include", "load_module", "lock_file", "pid", "scgi_param",
-        "ssl_engine", "state", "uwsgi_param", "working_directory", "xslt_stylesheet",
+        "ssl_engine", "state", "user", "uwsgi_param", "working_directory", "xslt_stylesheet",
     ]  # fmt: skip
     assert directives.ENDINGS == ("_log", "_path", "_store", "_certificate_key")
     assert directives.MODULES == (
