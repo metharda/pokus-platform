@@ -6,6 +6,7 @@ import os
 import socket
 import tempfile
 import threading
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -186,6 +187,10 @@ def test_a_connection_still_open_at_the_end_is_ended_and_no_thread_of_the_relay_
             client.sendall(b"a")
             assert taken.recv(1) == b"a"
             # The thread that takes connections, and one for each way of the one that is open.
+            # The byte may cross before the second way's thread starts: the third is waited for.
+            deadline = time.monotonic() + 10
+            while len(relaying()) < 3 and time.monotonic() < deadline:
+                time.sleep(0.001)
             assert len(relaying()) == 3
         with taken:
             # The server's side was ended at the block's end, though the client's was open.
