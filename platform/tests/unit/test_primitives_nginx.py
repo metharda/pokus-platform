@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 from potka_incus.fake import FakeIncus
-from potka_primitives import library, nginx
+from potka_primitives import files, library, nginx
 from potka_primitives.base import Effects, Requires
 from potka_primitives.context import Targets
 from potka_primitives.errors import FaultFailed, Refusal, SetupRefused
@@ -50,7 +50,7 @@ server {
 
 
 def lab(text: str = SITE, path: str = PATH) -> tuple[FakeIncus, Targets]:
-    fake, targets = run()
+    fake, targets = run(programs=("realpath",), writable={"web": ("/etc/nginx",)})
     within = inside(fake, "web")
     within.mkdir("/etc/nginx/sites-available")
     within.write(path, text.encode(), uid=0, gid=0, mode=0o640)
@@ -67,9 +67,15 @@ def refused(error: Any, reason: str) -> None:
     assert INSTANCES["web"] not in repr(error) and "/etc/nginx" not in f"{error!r} {vars(error)}"
 
 
-def test_the_library_has_the_two_nginx_faults_and_they_run_no_program() -> None:
+def ran(within: Any) -> list[tuple[str, ...]]:
+    """The commands that ran, the questions about a path aside (`resolved`)."""
+    return [one.argv for one in within.executions if one.argv[0] != "realpath"]
+
+
+def test_the_library_has_the_two_nginx_faults_and_they_run_only_the_path_s_question() -> None:
     assert {"nginx.corrupt_conf", "nginx.set_upstream"} <= set(library.PRIMITIVES)
-    assert NginxCorruptConf.requires == NginxSetUpstream.requires == Requires((), "nginx")
+    asks = Requires((files.REALPATH,), "nginx")
+    assert NginxCorruptConf.requires == NginxSetUpstream.requires == asks
     assert nginx.DEFECTS == (
         "missing_semicolon",
         "unclosed_block",
@@ -267,7 +273,7 @@ def test_a_defect_is_written_into_the_file_which_keeps_its_owner_and_mode(
     assert primitive.apply(targets, params) == {"bytes": len(changed.encode())}
     written = within.nodes[PATH]
     assert (written.content, written.mode) == (changed.encode(), 0o640)
-    assert within.executions == [] and set(within.nodes) == set(held[0])
+    assert ran(within) == [] and set(within.nodes) == set(held[0])
     assert primitive.side_effects(params) == Effects(files=(PATH,))
     # No word of the library's is in the file.
     assert b"potka" not in written.content and b"invalid" not in written.content
@@ -338,7 +344,7 @@ def test_a_site_s_requests_are_passed_to_another_host_and_port() -> None:
     assert state(fake, "web") == held
     changed = SITE.replace("http://127.0.0.1:8000/app", "http://127.0.0.1:8099/app")
     assert primitive.apply(targets, params) == {"bytes": len(changed)}
-    assert within.nodes[PATH].content == changed.encode() and within.executions == []
+    assert within.nodes[PATH].content == changed.encode() and ran(within) == []
     # The same address again changes nothing: the fault is in place.
     with pytest.raises(SetupRefused) as there:
         primitive.ready(targets, params)

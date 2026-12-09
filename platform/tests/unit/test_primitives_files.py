@@ -59,10 +59,12 @@ def test_the_library_has_the_three_file_faults() -> None:
     assert {"file.write", "file.mutate", "permissions.break"} <= set(library.PRIMITIVES)
     assert FileWrite.requires == Requires((files.REALPATH, files.CHMOD, files.CHOWN))
     assert FileMutate.requires == Requires((files.REALPATH,))
-    assert PermissionsBreak.requires == Requires((files.STAT, files.CHMOD, files.CHOWN))
+    assert PermissionsBreak.requires == Requires(
+        (files.REALPATH, files.STAT, files.CHMOD, files.CHOWN)
+    )
     programs = (files.CHMOD, files.CHOWN, files.REALPATH, files.STAT)
     assert {program.package for program in programs} == {"coreutils"}
-    assert (FileWrite.version, FileMutate.version, PermissionsBreak.version) == (2, 2, 1)
+    assert (FileWrite.version, FileMutate.version, PermissionsBreak.version) == (2, 2, 2)
 
 
 def test_a_new_file_is_written_with_its_owner_and_mode_by_the_files_call() -> None:

@@ -22,6 +22,7 @@ from potka_primitives.disk import (
     PgFillDisk,
 )
 from potka_primitives.errors import FaultFailed, SetupRefused, TargetFailure
+from potka_primitives.files import REALPATH
 from potka_testing.fixture_catalog import copy_fixture, edit_yaml
 from potka_testing.outputs import output
 from potka_testing.target_disk import Disk
@@ -35,12 +36,14 @@ SIZE = 8 * GIB
 IMAGE = 900 * MIB
 MARK = "zq-marked"
 FILE = f"/srv/{MARK}.part"
-PROGRAMS = ("findmnt", "fallocate", "stat", "mkdir", "touch")
+PROGRAMS = ("realpath", "findmnt", "fallocate", "stat", "mkdir", "touch")
+WRITABLE = ("/srv", "/var/lib/postgresql")
 FINDMNT = ("findmnt", "--noheadings", "--output", "TARGET")
 
 
 def lab(driver: str = "lvm", **more: Any) -> tuple[FakeIncus, Targets, Disk]:
-    fake, targets = run(driver, programs=more.pop("programs", PROGRAMS))
+    writable = {"db": more.pop("writable", WRITABLE)}
+    fake, targets = run(driver, programs=more.pop("programs", PROGRAMS), writable=writable)
     return fake, targets, Disk(inside(fake, "db"), **more)
 
 
@@ -49,7 +52,8 @@ def fill(percent: int, path: str = FILE) -> disk.FillParams:
 
 
 def ran(fake: FakeIncus) -> list[tuple[str, ...]]:
-    return [asked.argv for asked in inside(fake, "db").executions]
+    """The commands that ran, the questions about a path aside (`resolved`)."""
+    return [asked.argv for asked in inside(fake, "db").executions if asked.argv[0] != "realpath"]
 
 
 def refused(error: Any, reason: str) -> None:
@@ -63,15 +67,22 @@ def refused(error: Any, reason: str) -> None:
 def test_the_library_has_the_disk_family() -> None:
     assert set(library.PRIMITIVES) >= {"disk.fill", "disk.inode_exhaust", "pg.fill_disk"}
     assert set(library.PROBES) >= {"disk_usage_below", "inode_usage_below"}
-    assert DiskFill.requires == Requires((disk.FINDMNT, disk.FALLOCATE))
-    assert PgFillDisk.requires == Requires((disk.FINDMNT, disk.FALLOCATE), "postgresql")
-    assert InodeExhaust.requires.programs == (disk.FINDMNT, disk.STAT, disk.MKDIR, disk.TOUCH)
+    assert DiskFill.requires == Requires((REALPATH, disk.FINDMNT, disk.FALLOCATE))
+    assert PgFillDisk.requires == Requires((REALPATH, disk.FINDMNT, disk.FALLOCATE), "postgresql")
+    assert InodeExhaust.requires.programs == (
+        REALPATH,
+        disk.FINDMNT,
+        disk.STAT,
+        disk.MKDIR,
+        disk.TOUCH,
+    )
     assert (DiskUsageBelow.requires, InodeUsageBelow.requires) == (
         Requires(),
         Requires((disk.STAT,)),
     )
     packages = {program.name: program.package for program in InodeExhaust.requires.programs}
     assert packages == {
+        "realpath": "coreutils",
         "findmnt": "util-linux",
         "stat": "coreutils",
         "mkdir": "coreutils",
@@ -277,7 +288,7 @@ def test_a_mount_said_in_another_form_is_refused_and_never_guessed(said: bytes) 
 
 
 def test_check_asks_for_both_programs_before_anything_else() -> None:
-    fake, targets, _ = lab(programs=("findmnt",))
+    fake, targets, _ = lab(programs=("realpath", "findmnt"))
     with pytest.raises(SetupRefused) as missing:
         DiskFill().check(targets, fill(50))
     refused(missing.value, "tool_missing")
@@ -447,7 +458,7 @@ def test_empty_files_are_made_until_the_share_of_the_inodes_is_in_use() -> None:
     facts = primitive.apply(targets, params)
     assert facts == {"inodes_total": 10_000, "inodes_used": 5000, "stopped_by": "count"}
     assert set(facts) == InodeExhaust.reports
-    commands = inside(fake, "db").executions[3:]
+    commands = [one for one in inside(fake, "db").executions if one.argv[0] != "realpath"][3:]
     assert [asked.argv[:2] for asked in commands] == [
         STAT[:2],
         ("mkdir", "--"),

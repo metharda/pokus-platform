@@ -4,16 +4,19 @@ A file is read and written through the files calls. They keep the owner
 and the mode of a file that exists, so those are set with ``chown`` and
 ``chmod`` where a fault asks for them.
 
-Where the two faults that write a content may write it is declared: a
-node has the files, and the directories with everything below them, that
-the description of its system gives to faults (`Node.writable`). A path is
+Where a fault that acts at a path its scenario gives may act is
+declared: a node has the files, and the directories with everything below
+them, that the description of its system gives to faults
+(`Node.writable`). This holds for the faults here and for those that
+rewrite a file of nginx's or of PostgreSQL's, fill a disk or use up its
+inodes, each through `placed`. A path is
 held to them as the node resolves it, not as it is written: the file's
 directory is resolved there, every symbolic link in it followed, and the
 place the write would land must be a declared path or lie below one
 (``path_not_declared``). So a link inside a declared directory to another
 declared place is followed, and one that leads out is refused. The file's
-own name is never followed: a link there is no regular file. The write
-then goes to the resolved place. A node with no declared path is written
+own name is never followed: a link there is no regular file. The fault
+then acts at the resolved place. A node with no declared path is written
 nowhere. Between the question and the write the target can change: what
 was resolved is the path at that moment.
 
@@ -152,9 +155,12 @@ def placed(node: Node, path: str) -> str:
         Refusal: ``file_not_found``: the directory, or a part of it, is
             not there. ``path_not_declared``: the place is none of the
             node's declared paths and lies below none. ``path_refused``:
-            the place is one whose files are run, or lies in ``/dev``,
-            ``/proc`` or ``/sys``. And what `Node.resolved` refuses.
+            the path as written, or the place, is one whose files are run,
+            or the place lies in ``/dev``, ``/proc`` or ``/sys``. And what
+            `Node.resolved` refuses.
     """
+    if in_command_place(path):
+        raise Refusal("path_refused")
     above, name = posixpath.split(path)
     place = posixpath.join(node.resolved(above), name)
     if not any(below(place, declared) for declared in node.writable):
@@ -433,12 +439,17 @@ class PermissionParams(Params):
 
 
 class PermissionsBreak(Primitive[PermissionParams]):
-    """``permissions.break``: change the mode or the owner of a file or a directory."""
+    """``permissions.break``: change the mode or the owner of a file or a directory.
+
+    The mode or the owner is changed only at a path of the node's fault
+    write paths or below one, as the node resolves its directory; a link
+    at the file's own name is refused.
+    """
 
     name = "permissions.break"
-    version = 1
+    version = 2
     Params = PermissionParams
-    requires = Requires((STAT, CHMOD, CHOWN))
+    requires = Requires((REALPATH, STAT, CHMOD, CHOWN))
 
     def describe(self, params: PermissionParams) -> str:
         """One sentence that says what the step does with these parameters."""
@@ -449,9 +460,10 @@ class PermissionsBreak(Primitive[PermissionParams]):
         return Effects(files=(params.path,))
 
     def _ready(self, node: Node, params: PermissionParams) -> None:
-        if not node.exists(params.path):
+        place = placed(node, params.path)
+        if not node.exists(place):
             raise Refusal("file_not_found")
-        ran = node.run(["stat", "--format=%a:%u:%g:%F", "--", params.path]).expect(0)
+        ran = node.run(["stat", "--format=%a:%u:%g:%F", "--", place]).expect(0)
         said = _STAT.fullmatch(ran.text())
         if said is None:
             raise Refusal("unexpected_output", program="stat", status=0)
@@ -466,7 +478,7 @@ class PermissionsBreak(Primitive[PermissionParams]):
             raise Refusal("already_in_that_state")
 
     def _apply(self, node: Node, params: PermissionParams) -> Facts:
-        own(node, params.path, params.mode, params.uid, params.gid)
+        own(node, placed(node, params.path), params.mode, params.uid, params.gid)
         return {}
 
 

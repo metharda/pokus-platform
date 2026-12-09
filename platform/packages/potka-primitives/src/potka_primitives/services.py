@@ -36,7 +36,7 @@ from potka_primitives.base import (
 )
 from potka_primitives.context import Node, Targets
 from potka_primitives.errors import Refusal
-from potka_primitives.files import lines_of, read_text
+from potka_primitives.files import REALPATH, lines_of, placed, read_text
 from potka_primitives.units import (
     ACTIVE_STATES,
     RUNNING,
@@ -418,12 +418,17 @@ class HbaParams(Params):
 
 
 class PgBreakHba(Primitive[HbaParams]):
-    """``pg.break_hba``: make PostgreSQL refuse the connections that come over the network."""
+    """``pg.break_hba``: make PostgreSQL refuse the connections that come over the network.
+
+    The file is rewritten only at a path of the node's fault write paths or
+    below one, as the node resolves its directory; the file's own name is
+    not followed.
+    """
 
     name = "pg.break_hba"
-    version = 1
+    version = 2
     Params = HbaParams
-    requires = Requires((SYSTEMCTL,), service="postgresql")
+    requires = Requires((REALPATH, SYSTEMCTL), service="postgresql")
     reports = frozenset({"bytes"})
 
     def describe(self, params: HbaParams) -> str:
@@ -437,9 +442,11 @@ class PgBreakHba(Primitive[HbaParams]):
         """The file and the unit."""
         return Effects(files=(params.path,), units=(params.unit,))
 
-    def _result(self, node: Node, params: HbaParams) -> str:
-        text = read_text(node, params.path)
-        return rejecting(text) if params.defect == "reject" else without_hosts(text)
+    def _result(self, node: Node, params: HbaParams) -> tuple[str, str]:
+        """Where the write lands, and the file's text after the defect."""
+        place = placed(node, params.path)
+        text = read_text(node, place)
+        return place, rejecting(text) if params.defect == "reject" else without_hosts(text)
 
     def _ready(self, node: Node, params: HbaParams) -> None:
         # A unit that does not run reads nothing again: the fault could not be made.
@@ -448,8 +455,9 @@ class PgBreakHba(Primitive[HbaParams]):
         self._result(node, params)
 
     def _apply(self, node: Node, params: HbaParams) -> Facts:
-        content = self._result(node, params).encode()
-        node.write(params.path, content)
+        place, result = self._result(node, params)
+        content = result.encode()
+        node.write(place, content)
         node.run(["systemctl", "reload", "--", params.unit], wait=180).expect(0)
         return {"bytes": len(content)}
 

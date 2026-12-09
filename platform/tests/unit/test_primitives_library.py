@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import posixpath
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -12,10 +13,11 @@ from potka_core.catalog import lint
 from potka_core.images import load_table
 from potka_incus import client as incus
 from potka_incus.fake import FakeIncus
-from potka_primitives import context, library
+from potka_primitives import context, files, library
 from potka_primitives.base import BASE_IMAGE, Primitive
 from potka_primitives.context import Targets
-from potka_primitives.errors import TargetFailure
+from potka_primitives.errors import FaultFailed, SetupRefused, TargetFailure
+from potka_primitives.values import below
 from potka_testing import outputs
 from potka_testing.target_disk import Disk
 from potka_testing.target_units import Files, Units
@@ -110,9 +112,15 @@ STATEMENT = (
 )
 
 
-def prepared() -> tuple[FakeIncus, Targets, Units]:
-    """A node on which every fault of the library can be made once, and its units."""
-    fake, targets = run(programs=PROGRAMS, writable={"web": ("/etc",)})
+DECLARED = ("/etc", "/srv", "/var/lib/postgresql")
+
+
+def prepared(writable: tuple[str, ...] = DECLARED) -> tuple[FakeIncus, Targets, Units]:
+    """A node on which every fault of the library can be made once, and its units.
+
+    WRITABLE is what a fault may write on it.
+    """
+    fake, targets = run(programs=PROGRAMS, writable={"web": writable})
     within = inside(fake, "web")
     Files(within)
     Disk(within, inodes=1_000_000, taken=1000)
@@ -415,3 +423,144 @@ def test_the_views_of_the_release_s_steps_say_what_is_wrong_and_show_no_value() 
         assert views[name].service == step.requires.service, name
     assert LIBRARY.primitives["nginx.corrupt_conf"].service == "nginx"
     assert LIBRARY.primitives["disk.fill"].service is None
+
+
+# Where a fault acts at a path its step gives
+
+
+# For every such fault but the two of files (their own tests have it): a directory on its
+# path that the test turns into a link, and its parameters where they differ from `FAULTS`.
+AT_A_PATH: dict[str, tuple[str, dict[str, Any]]] = {
+    "nginx.corrupt_conf": ("/etc/nginx", {}),
+    "nginx.set_upstream": ("/etc/nginx", {}),
+    "disk.fill": ("/srv", {}),
+    "disk.inode_exhaust": ("/srv", {}),
+    "pg.fill_disk": ("/var/lib/postgresql", {}),
+    "pg.break_hba": ("/etc/postgresql/16/main", {}),
+    "permissions.break": ("/srv", {"path": f"/srv/{MARK}.conf"}),
+}
+ELSEWHERE = f"/opt/{MARK}"
+
+
+def test_every_fault_that_acts_at_a_path_its_step_gives_is_held_to_the_declared_paths() -> None:
+    assert set(AT_A_PATH) | {"file.write", "file.mutate"} == lint.WRITERS
+    assert all(files.REALPATH in library.primitive(name).requires.programs for name in lint.WRITERS)
+
+
+def at_a_path(
+    name: str, writable: tuple[str, ...] = DECLARED, leads: str | None = None
+) -> tuple[FakeIncus, Targets, Primitive[Any], Any]:
+    """The fault NAME on a prepared node; its directory a link to LEADS, if one is given.
+
+    What the directory held is moved to where the link leads.
+    """
+    fake, targets, _ = prepared(writable)
+    within = inside(fake, "web")
+    directory, more = AT_A_PATH[name]
+    within.write(f"/srv/{MARK}.conf", b"kept\n", mode=0o644)
+    if leads is not None:
+        held = sorted(path for path in within.nodes if below(path, directory))
+        for above in (posixpath.dirname(leads), leads):
+            if above not in within.nodes:
+                within.mkdir(above)
+        for path in held[1:]:
+            node, place = within.nodes[path], leads + path.removeprefix(directory)
+            if node.kind == "directory":
+                within.mkdir(place, uid=node.uid, gid=node.gid, mode=node.mode)
+            elif node.kind == "file":
+                within.write(place, node.content, uid=node.uid, gid=node.gid, mode=node.mode)
+            else:
+                within.link(place, node.content.decode())
+        for path in reversed(held):
+            within.delete(path)
+        within.link(directory, leads)
+    primitive = library.primitive(name)
+    params = primitive.parameters({"node": "web", **FAULTS[name], **more})
+    return fake, targets, primitive, params
+
+
+# The faults whose check asks where they would act: what a disk is measured on depends on it.
+CHECKED = frozenset({"disk.fill", "disk.inode_exhaust", "pg.fill_disk"})
+
+
+def refused_everywhere(
+    fake: FakeIncus, targets: Targets, primitive: Any, params: Any, why: str
+) -> None:
+    """Each call refuses with WHY, and nothing in the node changes."""
+    held = state(fake, "web")
+    calls = [(primitive.ready, SetupRefused), (primitive.apply, FaultFailed)]
+    if primitive.name in CHECKED:
+        calls.append((primitive.check, SetupRefused))
+    for call, raised in calls:
+        with pytest.raises(raised) as out:
+            call(targets, params)
+        assert (str(out.value), out.value.alias) == (why, "web")
+        said = f"{out.value!r} {vars(out.value)}"
+        assert MARK not in said and params.path not in said
+    assert state(fake, "web") == held
+
+
+@pytest.mark.parametrize("name", sorted(AT_A_PATH))
+def test_a_fault_at_a_path_acts_nowhere_on_a_node_that_declares_no_path(name: str) -> None:
+    fake, targets, primitive, params = at_a_path(name, writable=())
+    refused_everywhere(fake, targets, primitive, params, "path_not_declared")
+
+
+@pytest.mark.parametrize("name", sorted(AT_A_PATH))
+def test_a_fault_at_a_path_that_leaves_the_declared_paths_through_a_link_is_refused(
+    name: str,
+) -> None:
+    fake, targets, primitive, params = at_a_path(name, leads=ELSEWHERE)
+    refused_everywhere(fake, targets, primitive, params, "path_not_declared")
+
+
+@pytest.mark.parametrize("name", sorted(AT_A_PATH))
+@pytest.mark.parametrize("place", ["/etc/cron.d", "/etc/systemd/system", "/etc/profile.d"])
+def test_a_fault_at_a_path_that_leads_where_files_are_run_is_refused(name: str, place: str) -> None:
+    # The place lies in a declared path (/etc), as by a description's error.
+    fake, targets, primitive, params = at_a_path(name, leads=place)
+    refused_everywhere(fake, targets, primitive, params, "path_refused")
+
+
+@pytest.mark.parametrize("name", sorted(AT_A_PATH))
+def test_a_fault_at_a_path_acts_where_a_link_to_a_declared_place_leads(name: str) -> None:
+    fake, targets, primitive, params = at_a_path(name, (*DECLARED, ELSEWHERE), leads=ELSEWHERE)
+    within = inside(fake, "web")
+    directory, _ = AT_A_PATH[name]
+    held, _ = state(fake, "web")
+    primitive.check(targets, params)
+    primitive.ready(targets, params)
+    primitive.apply(targets, params)
+    after, _ = state(fake, "web")
+    changed = {path for path in set(held) | set(after) if held.get(path) != after.get(path)}
+    # It acted where the link leads, and the link stays as it was.
+    assert changed and all(below(path, ELSEWHERE) for path in changed), sorted(changed)
+    assert within.nodes[directory].kind == "symlink"
+    # It asked the node only where the directory of its path leads.
+    asked = [one.argv for one in within.executions if one.argv[0] == "realpath"]
+    assert asked and set(asked) == {("realpath", "-e", "--", posixpath.dirname(params.path))}
+
+
+# The faults whose path may be given anywhere: the place as it is written is held too.
+ANYWHERE: dict[str, str] = {
+    "disk.fill": f"/etc/cron.d/{MARK}.part",
+    "disk.inode_exhaust": f"/etc/cron.d/{MARK}",
+    "permissions.break": f"/etc/cron.d/{MARK}.conf",
+}
+
+
+@pytest.mark.parametrize("name", sorted(ANYWHERE))
+def test_a_path_written_where_files_are_run_is_refused_wherever_it_leads(name: str) -> None:
+    # The place whose files are run is a link into a declared place: refused all the same.
+    fake, targets, _ = prepared()
+    within = inside(fake, "web")
+    for path in sorted((path for path in within.nodes if below(path, "/etc/cron.d")), reverse=True):
+        within.delete(path)
+    within.mkdir("/srv/cron")
+    within.write(f"/srv/cron/{MARK}.conf", b"kept\n", mode=0o644)
+    within.link("/etc/cron.d", "/srv/cron")
+    primitive = library.primitive(name)
+    params = primitive.parameters({"node": "web", **FAULTS[name], "path": ANYWHERE[name]})
+    refused_everywhere(fake, targets, primitive, params, "path_refused")
+    # Nothing was asked of the node about the path.
+    assert not [one for one in within.executions if one.argv[0] == "realpath"]

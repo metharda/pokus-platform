@@ -5,11 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from potka_core.catalog import lint
 from potka_incus.fake import FakeIncus
 from potka_primitives import library, services, units
 from potka_primitives.base import Effects, Requires
 from potka_primitives.context import Targets
 from potka_primitives.errors import FaultFailed, Refusal, SetupRefused
+from potka_primitives.files import REALPATH
 from potka_primitives.services import (
     DockerKillContainer,
     DockerStopDaemon,
@@ -39,7 +41,10 @@ INCLUDING = RULES + "include_if_exists extra.conf\n"
 
 
 def lab(*programs: str) -> tuple[FakeIncus, Targets, Units]:
-    fake, targets = run(programs=programs or ("tc", "docker", "systemctl"))
+    fake, targets = run(
+        programs=programs or ("tc", "docker", "systemctl", "realpath"),
+        writable={"db": ("/etc/postgresql",)},
+    )
     return fake, targets, Units(inside(fake, "db"))
 
 
@@ -50,7 +55,8 @@ def refused(error: Any, reason: str) -> None:
 
 
 def ran(fake: FakeIncus) -> list[tuple[str, ...]]:
-    return [asked.argv for asked in inside(fake, "db").executions]
+    """The commands that ran, the questions about a path aside (`resolved`)."""
+    return [asked.argv for asked in inside(fake, "db").executions if asked.argv[0] != "realpath"]
 
 
 def test_the_library_has_all_sixteen_faults_and_no_other() -> None:
@@ -85,7 +91,8 @@ def test_the_library_has_all_sixteen_faults_and_no_other() -> None:
     # The daemon's unit is asked for before the daemon is: systemctl is one of its programs.
     assert DockerKillContainer.requires == Requires((units.SYSTEMCTL, services.DOCKER), "docker.io")
     assert DockerStopDaemon.requires == Requires((units.SYSTEMCTL,), "docker.io")
-    assert PgStop.requires == PgBreakHba.requires == Requires((units.SYSTEMCTL,), "postgresql")
+    assert PgStop.requires == Requires((units.SYSTEMCTL,), "postgresql")
+    assert PgBreakHba.requires == Requires((REALPATH, units.SYSTEMCTL), "postgresql")
     assert RedisStop.requires == Requires((units.SYSTEMCTL,), "redis-server")
     assert (services.TC.package, services.DOCKER.package) == ("iproute2", "docker.io")
     # Every fault that acts on a service says which, and every one of them has a version.
@@ -101,7 +108,7 @@ def test_the_library_has_all_sixteen_faults_and_no_other() -> None:
         "redis.stop",
     }
     later = {name: step.version for name, step in library.PRIMITIVES.items() if step.version != 1}
-    assert later == {"file.mutate": 2, "file.write": 2}
+    assert later == dict.fromkeys(sorted(lint.WRITERS), 2)
 
 
 def netem(**more: Any) -> Any:

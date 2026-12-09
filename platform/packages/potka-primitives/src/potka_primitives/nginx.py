@@ -19,7 +19,7 @@ from pydantic import AfterValidator, model_validator
 from potka_primitives.base import Effects, Facts, Params, Primitive, Requires
 from potka_primitives.context import Node
 from potka_primitives.errors import Refusal
-from potka_primitives.files import read_text
+from potka_primitives.files import REALPATH, placed, read_text
 from potka_primitives.values import AbsolutePath, below
 
 NGINX: Final = "/etc/nginx"
@@ -281,21 +281,22 @@ class CorruptParams(Params):
 
 
 class _Config[P: Params](Primitive[P]):
-    """A fault that rewrites one file of nginx's configuration."""
+    """A fault that rewrites one file of nginx's configuration, where `placed` puts it."""
 
-    requires = Requires(service="nginx")
+    requires = Requires((REALPATH,), service="nginx")
     reports = frozenset({"bytes"})
 
     def _changed(self, text: str, params: P) -> str:
         raise NotImplementedError
 
-    def _result(self, node: Node, params: P) -> str:
-        path: str = params.path  # type: ignore[attr-defined]
-        before = read_text(node, path)
+    def _result(self, node: Node, params: P) -> tuple[str, str]:
+        """Where the write lands, and the file's text after the defect."""
+        place = placed(node, params.path)  # type: ignore[attr-defined]
+        before = read_text(node, place)
         result = self._changed(before, params)
         if result == before:
             raise Refusal("already_in_that_state")
-        return result
+        return place, result
 
     def side_effects(self, params: P) -> Effects:
         """The file."""
@@ -305,16 +306,22 @@ class _Config[P: Params](Primitive[P]):
         self._result(node, params)
 
     def _apply(self, node: Node, params: P) -> Facts:
-        content = self._result(node, params).encode()
-        node.write(params.path, content)  # type: ignore[attr-defined]
+        place, result = self._result(node, params)
+        content = result.encode()
+        node.write(place, content)
         return {"bytes": len(content)}
 
 
 class NginxCorruptConf(_Config[CorruptParams]):
-    """``nginx.corrupt_conf``: give a configuration file a defect nginx refuses."""
+    """``nginx.corrupt_conf``: give a configuration file a defect nginx refuses.
+
+    The file is rewritten only at a path of the node's fault write paths or
+    below one, as the node resolves its directory; the file's own name is
+    not followed.
+    """
 
     name = "nginx.corrupt_conf"
-    version = 1
+    version = 2
     Params = CorruptParams
 
     def describe(self, params: CorruptParams) -> str:
@@ -344,10 +351,15 @@ class UpstreamParams(Params):
 
 
 class NginxSetUpstream(_Config[UpstreamParams]):
-    """``nginx.set_upstream``: pass a site's requests to another host and port."""
+    """``nginx.set_upstream``: pass a site's requests to another host and port.
+
+    The file is rewritten only at a path of the node's fault write paths or
+    below one, as the node resolves its directory; the file's own name is
+    not followed.
+    """
 
     name = "nginx.set_upstream"
-    version = 1
+    version = 2
     Params = UpstreamParams
 
     def describe(self, params: UpstreamParams) -> str:
