@@ -110,6 +110,10 @@ policy: ## The policy bundle with the lab's OPA: opa check, its format, its case
 primitives: ## Write docs/primitives.md, the page of the fault primitives and probes, from the library
 	$(CHECK) generated --write primitives
 
+.PHONY: policy-page
+policy-page: ## Write docs/policy.md, the page of the policy's rules, from the rules' annotations in policy/potka/action.rego
+	$(CHECK) generated --write policy-page
+
 .PHONY: golden-images
 golden-images: ## Write infra-data/golden-images.json from pokus-infrastructure's blueprints at INFRA_PIN (INFRA=<path>)
 	$(NEED_INFRA)

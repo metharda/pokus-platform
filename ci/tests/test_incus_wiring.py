@@ -12,7 +12,7 @@ from golden import infra, platform
 from test_incus_api import COMMIT, tree
 
 from potka_ci import __main__ as cli
-from potka_ci import generated, incus_api
+from potka_ci import generated, incus_api, policy_page
 from potka_ci.outcome import Outcome
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,17 +28,22 @@ FETCH = (
     " INCUS=<path> fetches both at the commit that"
     " platform/tests/fixtures/incus-api/source.json names"
 )
-FILES = "12 generated file(s) match a fresh generation"
+FILES = "13 generated file(s) match a fresh generation"
 
 
 def with_tools(root: Path) -> None:
     """Give the tree ROOT this repository's tool registry and the files written from code.
 
-    They are what the registry is compiled to, and the page of the primitives.
+    They are what the registry is compiled to, the page of the primitives, and the page
+    of the policy's rules from the decision's Rego, which is copied first: it is of the
+    bundle whose hash the tools' files are written with.
     """
     shutil.copytree(ROOT / generated.REGISTRY, root / generated.REGISTRY)
+    (root / policy_page.REGO).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / policy_page.REGO, root / policy_page.REGO)
     assert generated.write(root, "tools").status == "passed"
     assert generated.write(root, "primitives").status == "passed"
+    assert generated.write(root, "policy-page").status == "passed"
 
 
 def test_the_extract_is_compared_with_a_fresh_one_made_from_incus_s_files(tmp_path: Path) -> None:
@@ -92,7 +97,7 @@ def test_without_incus_s_files_only_the_extract_s_comparison_is_skipped(tmp_path
     assert (outcome.status, outcome.lines) == (
         "skipped",
         [
-            f"11 generated file(s) match a fresh generation; {TABLE} was not compared:"
+            f"12 generated file(s) match a fresh generation; {TABLE} was not compared:"
             " no pokus-infrastructure checkout (INFRA=<path>)"
         ],
     )

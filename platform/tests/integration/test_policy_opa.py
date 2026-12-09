@@ -9,13 +9,17 @@ registry's checks passed or refused.
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
 import socket
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from potka_ci import policy_page
 from potka_executor.bundle import HASH_FILE, bundle_hash, hash_file, kept_hash
 from potka_executor.opa import AnotherBundle, Opa, PolicyUnavailable
 from potka_executor.policy import (
@@ -81,6 +85,35 @@ def engine(opa_server: str) -> Any:
 
 def test_the_releases_bundle_holds_the_hash_of_its_own_files() -> None:
     assert kept_hash(BUNDLE) == HASH
+
+
+def test_the_lab_s_opa_reads_every_rule_s_annotation_as_the_page_of_the_rules_does(
+    tmp_path: Path,
+) -> None:
+    binary = testing_opa.binary()
+    done = subprocess.run(  # noqa: S603 (the verified binary, fixed arguments)
+        [str(binary), "inspect", "--annotations", "--format", "json", str(BUNDLE)],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        timeout=60,
+        env={"PATH": os.defpath, "HOME": str(tmp_path)},
+    )
+    assert done.returncode == 0, done.stderr
+    read: dict[str, tuple[Any, ...]] = {}
+    for entry in json.loads(done.stdout)["annotations"]:
+        path = [part["value"] for part in entry["path"]]
+        said = entry["annotations"]
+        assert path[:3] == ["data", "potka", "action"] and len(path) == 4
+        assert path[3] not in read
+        title, description = said["title"], said["description"]
+        read[path[3]] = (said["scope"], title, description, said.get("custom", {}))
+    rego = (BUNDLE / "potka" / "action.rego").read_text(encoding="utf-8")
+    # The page joins a text's lines with single spaces; OPA's folded texts have none to join.
+    found = policy_page.rules(rego)
+    ours = {rule.name: ("document", rule.title, rule.description, rule.custom) for rule in found}
+    assert read == ours
+    assert len(read) == 24 and len(read["verdict"][3]["answers"]) == 21
 
 
 def test_the_engine_serves_the_releases_bundle_and_denies_an_empty_question(engine: Opa) -> None:

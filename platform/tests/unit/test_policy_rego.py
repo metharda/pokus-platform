@@ -11,6 +11,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from potka_ci import policy_page
+
 PLATFORM = Path(__file__).resolve().parents[2]
 REGO = (PLATFORM / "policy" / "potka" / "action.rego").read_text(encoding="utf-8")
 CASES = (PLATFORM / "policy" / "potka" / "action_test.rego").read_text(encoding="utf-8")
@@ -78,6 +80,24 @@ def test_the_rules_are_these_in_this_order_each_with_its_effect() -> None:
     assert {effect for _, effect in RULES} == EFFECTS
     assert len({rule for rule, _ in RULES}) == len(RULES)
     assert RULES[0] == DEFAULT_RULE
+
+
+def test_the_decision_s_annotation_lists_every_answer_of_the_chain_in_its_order() -> None:
+    # OPA reads no annotation before an `else`, so the decision's rule lists its answers.
+    (decision,) = [rule for rule in policy_page.rules(REGO) if rule.name == "verdict"]
+    listed = policy_page.answers(decision)
+    assert [(answer.rule_id, answer.effect) for answer in listed] == RULES
+    assert [(rule, effect) for rule, effect, _ in answers()[:-1]] == RULES
+    assert [answer.order for answer in listed] == list(range(1, len(RULES) + 1))
+
+
+def test_every_rule_has_an_annotation_with_a_title_and_a_description() -> None:
+    found = policy_page.rules(REGO)
+    assert [rule.name for rule in found] == policy_page.names(REGO)
+    assert len(found) == 24 and found[2].name == "verdict"
+    assert all(rule.title and rule.description for rule in found)
+    # Only the decision's rule has a list of answers.
+    assert [rule.name for rule in found if rule.custom] == ["verdict"]
 
 
 def test_the_last_answer_of_the_chain_is_before_the_default_in_no_other_place() -> None:
