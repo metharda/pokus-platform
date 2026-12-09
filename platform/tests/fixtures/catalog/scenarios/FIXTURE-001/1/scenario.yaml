@@ -18,7 +18,7 @@ preconditions: []
 setup: []
 inject:
   - primitive: nginx.corrupt_conf
-    params: {node: web, path: /etc/nginx/nginx.conf, defect: "${defect}"}
+    params: {node: web, path: /etc/nginx/sites-available/default, defect: "${defect}"}
   - primitive: systemd.action
     params: {node: web, unit: nginx.service, action: restart}
 confirm:

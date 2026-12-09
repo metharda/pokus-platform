@@ -26,7 +26,7 @@ nodes:
         validator: null
         validator_uid: null
         validator_gid: null
-    fault_write_paths: []
+    fault_write_paths: [/var/tmp]
     endpoints:
       - {name: sql, scheme: tcp, port: 5432, path: null}
 health:

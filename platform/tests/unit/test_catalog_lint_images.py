@@ -60,7 +60,8 @@ def table(change: Callable[[dict[str, Any]], object] | None = None) -> GoldenIma
 def no_web(version: int) -> list[tuple[str, str, str]]:
     """The findings for FIXTURE-001 on a blueprint without the node web.
 
-    Its actions, and its steps whose primitive or probe the library has.
+    Its actions, its steps whose primitive or probe the library has, and where
+    its fault acts.
     """
     no_node = "node: is no node of the scenario's blueprint"
     truth = f"scenarios/FIXTURE-001/{version}/ground_truth.yaml"
@@ -85,6 +86,11 @@ def no_web(version: int) -> list[tuple[str, str, str]]:
                 ("inject.0", "nginx.corrupt_conf"),
                 ("inject.1", "systemd.action"),
             )
+        ),
+        (
+            f"scenarios/FIXTURE-001/{version}/scenario.yaml",
+            "written",
+            "inject.0: nginx.corrupt_conf: its node is no node of the blueprint fixture-store",
         ),
     ]
 

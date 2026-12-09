@@ -13,6 +13,7 @@ from potka_core.catalog.lint import (
     LOAD_PRIMITIVES,
     PRIMITIVES,
     PROBES,
+    WRITERS,
     Finding,
     Library,
     is_control,
@@ -196,6 +197,11 @@ def test_a_scenario_names_a_blueprint_of_the_catalog(catalog: Path) -> None:
             "params",
             f"preconditions.0: disk_usage_below: {no_node}",
         ),
+        (
+            "scenarios/FIXTURE-002/1/scenario.yaml",
+            "written",
+            "inject.0: disk.fill: its node is no node of the blueprint fixture-web",
+        ),
     ]
     edit_yaml(catalog, f"{TWO}/scenario.yaml", lambda d: d.update(blueprint="fixture-web-app"))
     edit_yaml(catalog, f"{CONTROL}/scenario.yaml", lambda d: d.update(blueprint="web"))
@@ -292,10 +298,10 @@ def test_every_primitive_and_probe_name_is_accepted(catalog: Path) -> None:
                 "it must name its node, component, setting outright, as text without a parameter"
             )
             expected.append((path, "load", f"setup.{index}: {name}: {unnamed}"))
-        if name in ("file.mutate", "file.write"):
+        if name in WRITERS:
             nowhere = "it must give its node and its path, each as text"
             expected.append((path, "written", f"setup.{index}: {name}: {nowhere}"))
-    assert len(expected) == 17
+    assert len(expected) == 24
     assert found(catalog, Library({}, {})) == sorted(expected)
 
 

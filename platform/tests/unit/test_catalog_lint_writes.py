@@ -233,11 +233,25 @@ def test_every_patchable_path_of_every_node_is_checked_for_both(catalog: Path) -
 # Where a fault may write
 
 
-def test_the_faults_that_write_a_file_at_a_path_a_step_names() -> None:
-    assert sorted(WRITERS) == ["file.mutate", "file.write"]
+# The faults that act at a path a step names, written out: the tests below hold each.
+AT_A_PATH = (
+    "disk.fill",
+    "disk.inode_exhaust",
+    "file.mutate",
+    "file.write",
+    "nginx.corrupt_conf",
+    "nginx.set_upstream",
+    "permissions.break",
+    "pg.break_hba",
+    "pg.fill_disk",
+)
 
 
-@pytest.mark.parametrize("primitive", sorted(WRITERS))
+def test_the_faults_that_act_at_a_path_a_step_names() -> None:
+    assert sorted(WRITERS) == list(AT_A_PATH)
+
+
+@pytest.mark.parametrize("primitive", AT_A_PATH)
 @pytest.mark.parametrize("phase", ["setup", "inject"])
 @pytest.mark.parametrize(
     "path",
@@ -256,7 +270,7 @@ def test_a_step_may_write_a_declared_path_and_below_a_declared_directory(
     assert found(catalog) == []
 
 
-@pytest.mark.parametrize("primitive", sorted(WRITERS))
+@pytest.mark.parametrize("primitive", AT_A_PATH)
 @pytest.mark.parametrize(("phase", "place"), [("setup", "setup.0"), ("inject", "inject.2")])
 @pytest.mark.parametrize(
     "path",
@@ -290,10 +304,12 @@ def test_a_node_s_paths_are_its_own(catalog: Path) -> None:
     assert found(catalog) == [
         said("setup.0", "file.write", "its node is no node of the blueprint fixture-web")
     ]
-    # A node that declares no path is written nowhere.
+    # A node that declares no path is written nowhere: not by the scenario's own fill either.
+    edit_yaml(catalog, STORE, lambda d: d["nodes"][0].update(fault_write_paths=[]))
     writes(catalog, TWO, node="db", path=f"{SPARE}/ledger.conf")
     writes(catalog, TWO, primitive="file.mutate", node="db", path="/etc/fixture-store/a.conf")
     assert found(catalog)[1:] == [
+        said("inject.0", "disk.fill", nowhere("db"), TWO),
         said("setup.0", "file.write", nowhere("db"), TWO),
         said("setup.1", "file.mutate", nowhere("db"), TWO),
     ]
@@ -446,10 +462,11 @@ def test_only_the_parameters_of_the_node_and_the_path_make_instances(catalog: Pa
 @pytest.mark.parametrize(
     ("primitive", "params"),
     [
-        ("disk.fill", {"node": "web", "path": f"{SPARE}/fill.part", "percent": 95}),
-        ("permissions.break", {"node": "web", "path": "/etc/motd", "mode": "600"}),
-        ("nginx.corrupt_conf", {"node": "web", "path": "/etc/motd", "defect": "unclosed_block"}),
+        # A unit's own files are where systemd keeps them, and no path a step names.
+        ("systemd.break_unit", {"node": "web", "unit": "nginx.service", "exec_start": "/bin/x"}),
+        ("systemd.action", {"node": "web", "unit": "nginx.service", "action": "mask"}),
         ("file.writes", {"node": "web", "path": "/etc/motd"}),
+        ("disk.fills", {"node": "web", "path": f"{SPARE}/fill.part", "percent": 95}),
     ],
 )
 def test_another_primitive_s_path_is_not_this_rule_s(

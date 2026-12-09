@@ -84,9 +84,14 @@ def catalog(tmp_path: Path) -> Path:
 
 
 def found(root: Path, views: Library = VIEWS) -> list[tuple[str, str, str]]:
+    """The findings, but those of the rule on where a fault acts (``written``).
+
+    The steps here change the fixture's nginx step, which that rule holds to
+    the node's fault write paths; its findings are its own file's to test.
+    """
     findings = lint(root, TOOLS, views)
     assert findings == sorted(set(findings))
-    return [(finding.path, finding.rule, finding.message) for finding in findings]
+    return [(one.path, one.rule, one.message) for one in findings if one.rule != "written"]
 
 
 def inject(root: Path, *steps: dict[str, Any], name: str = ONE) -> None:
@@ -96,7 +101,7 @@ def inject(root: Path, *steps: dict[str, Any], name: str = ONE) -> None:
 def test_the_fixture_catalog_fits_and_a_name_the_library_has_not_is_not_checked(
     catalog: Path,
 ) -> None:
-    assert found(catalog) == []
+    assert lint(catalog, TOOLS, VIEWS) == []
     # Without a view of a step nothing is said of its parameters, whatever they are.
     inject(catalog, {"primitive": "nginx.corrupt_conf", "params": {"anything": MARK}})
     assert found(catalog, Library({}, {})) == []
@@ -346,6 +351,6 @@ def test_a_view_is_asked_with_the_parameters_of_each_instance(catalog: Path) -> 
     views = Library({"nginx.corrupt_conf": StepView(problem, None)}, {})
     assert found(catalog, views) == []
     assert seen == [
-        {"node": "web", "path": "/etc/nginx/nginx.conf", "defect": defect}
+        {"node": "web", "path": "/etc/nginx/sites-available/default", "defect": defect}
         for defect in ("missing_semicolon", "unclosed_block", "unknown_directive")
     ]

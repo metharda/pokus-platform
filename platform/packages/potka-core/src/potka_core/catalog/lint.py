@@ -98,9 +98,11 @@ The rules:
     above a directory of systemd's (`potka_core.places`). That nothing else runs what
     a patch writes at a ``plain`` path is the description's own statement.
 ``written``
-    Every ``file.write`` and ``file.mutate`` step of a scenario's
-    ``setup`` and ``inject`` writes at one of the fault write paths of its
-    node, or below one, in every instance of the scenario: with each
+    Every step of a scenario's ``setup`` and ``inject`` whose primitive
+    acts at a path the step names (`WRITERS`: it writes, rewrites, fills or
+    makes a file or a directory there, or changes its mode or its owner)
+    acts at one of the fault write paths of its node, or below one, in
+    every instance of the scenario: with each
     combination of the values of the parameters its ``node`` and its
     ``path`` use, every value of a range among them. In every instance the
     node is a node of the scenario's blueprint and the path is absolute
@@ -285,8 +287,21 @@ FIELDS = ("accepted_labels", "then_required", "resolution_state")
 # How many combinations of parameter values are read for one text: a step's ``value``,
 # compared with a normal value, or a ticket. More are a finding, never a text left unread.
 MAX_COMBINATIONS = 10_000
-# The fault primitives that write a file at a path a step names.
-WRITERS = frozenset({"file.mutate", "file.write"})
+# The fault primitives that act at a path a step names: they write, rewrite, fill or make
+# a file or a directory there, or change its mode or its owner.
+WRITERS = frozenset(
+    {
+        "disk.fill",
+        "disk.inode_exhaust",
+        "file.mutate",
+        "file.write",
+        "nginx.corrupt_conf",
+        "nginx.set_upstream",
+        "permissions.break",
+        "pg.break_hba",
+        "pg.fill_disk",
+    }
+)
 # A text that writes a number, as a component may read a setting: white space around it, a
 # sign, digits with or without a point, an exponent.
 _NUMBER = re.compile(r"\s*[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?\s*")
@@ -841,7 +856,7 @@ def _patchable(catalog: Catalog) -> Iterator[Finding]:
 def _written_problems(
     step: Step, parameters: Mapping[str, Choice | Range], blueprint: Blueprint
 ) -> Iterator[str]:
-    """What is wrong with where a step that writes a file writes it, in every instance.
+    """What is wrong with where a step that acts at a path it names acts, in every instance.
 
     Each thing is said once, however many instances have it.
     """
