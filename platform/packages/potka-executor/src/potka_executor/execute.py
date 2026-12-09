@@ -44,11 +44,15 @@ model is shown, and their sizes are known as the command's are.
 A command of the executor's own (a helper: the check of a path, a
 validator) runs the same way in the call's node, under the same permit.
 It is no tool's, so its end is read otherwise: a helper must run to an
-answer of its own. Status 0 is ``ok``; a status of ``timeout``'s (124,
-137, whenever it comes), and 126 or 127, a helper that is not there or
-cannot be run, say that the target is unusable, as 125 does; any other
-status is the helper's own answer, given back as an ``error`` with the
-status for whoever asked to read.
+answer of its own. Status 0 is ``ok``; any status but those below is the
+helper's own answer, given back as an ``error`` with the status for
+whoever asked to read. A validator that ends with 124 or 137 once its
+time limit has passed is ``timeout``, as a tool's command is: the check
+took longer than it may, which its caller reads as a check that failed.
+Any other status of ``timeout``'s (124 or 137 before the limit, and
+every 124 or 137 of a question about a path), and 126 or 127, a helper
+that is not there or cannot be run, say that the target is unusable, as
+125 does.
 
 Only two kinds of helper are run, whoever asks: a question about the
 path of the permit's call, as root; and the validator of a path that a
@@ -207,6 +211,11 @@ class InTarget:
     async def helper(self, permit: Permit, helper: Helper, instance: str) -> Done:
         """Run HELPER in INSTANCE, the node of PERMIT's call; how it ended.
 
+        Returns:
+            ``ok`` for status 0; ``timeout`` for a validator ended at its
+            time limit; an ``error`` with its status for any other status
+            that is the helper's own answer.
+
         Raises:
             NoPermit: The permit's work was not started, INSTANCE is not
                 the node of its call, or HELPER is neither a question
@@ -214,13 +223,15 @@ class InTarget:
                 of a path the call's tool may patch in that node, as
                 that path's user: nothing is run.
             Failure: As a command's; and ``target_unusable`` for a
-                helper that did not run to an answer of its own, with
-                its status and what it wrote.
+                helper that did not run to an answer of its own, nor is
+                a validator ended at its time limit, with its status and
+                what it wrote.
         """
         call, run = permit.call, permit.admitted.run
         there = call.node is not None and instance == run.instances.get(call.node)
         question = paths.asks(call, helper.program) and (helper.uid, helper.gid) == (0, 0)
-        if not permit.used or not there or not (question or validates(call, run.context, helper)):
+        validator = validates(call, run.context, helper)
+        if not permit.used or not there or not (question or validator):
             # Never: the pipeline starts a helper for a call whose work it started, in its
             # node, and the helper is a question about that call's own path, or the
             # validator of a path its tool may patch there.
@@ -231,6 +242,9 @@ class InTarget:
             instance, wait, helper.argv, keep, self._count, user=helper.uid, group=helper.gid
         )
         out, err = _stream(ran.stdout), _stream(ran.stderr)
+        if validator and ran.exit_code in AT_THE_LIMIT and ran.seconds >= helper.timeout_s:
+            # The check took longer than it may: an end its caller reads, as a command's.
+            return Done(status="timeout", stdout=out, stderr=err, exit_code=ran.exit_code)
         if ran.exit_code in NO_ANSWER:
             raise Known("target_unusable", exit_code=ran.exit_code, outputs=(out, err))
         if ran.exit_code == 0:

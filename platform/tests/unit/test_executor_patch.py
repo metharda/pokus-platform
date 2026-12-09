@@ -659,6 +659,36 @@ async def test_a_patch_the_validator_rejects_is_put_back_and_only_its_lines_abou
     assert again.status == "ok" and holds(lab, DEFAULT)[0] == PORT.encode()
 
 
+@pytest.mark.parametrize(("status", "seconds"), [(124, 30.0), (124, 31.5), (137, 35.0)])
+async def test_a_validator_ended_at_its_time_limit_rejects_the_patch_and_the_run_goes_on(
+    made: Rig, lab: Targets, spy: Spy, status: int, seconds: float
+) -> None:
+    lab.ends[NGINX_T] = Ended(status, b"half", f"checking {DEFAULT}\nS3cret\n".encode())
+    lab.takes[NGINX_T] = seconds
+    before = tree(lab)
+    diff = unified(SITE, PORT)
+    result = await patch(made, DEFAULT, diff)
+    assert (result.status, result.exit_code) == ("error", None)
+    assert result.error is not None and result.error.model_dump() == VALIDATION_FAILED
+    assert json.loads(result.stdout) == account(DEFAULT, SITE, PORT, diff)
+    assert result.stderr == f"checking {DEFAULT}\n" and "S3cret" not in result.model_dump_json()
+    # Written, then written back: the file holds what it held, as it was owned.
+    assert [content for _, _, content, *_ in spy.wrote] == [PORT.encode(), SITE.encode()]
+    assert holds(lab, DEFAULT) == (SITE.encode(), 0, 33, 0o640) and tree(lab) == before
+    # The validator's row says it reached its limit; the work's row the error.
+    _, check_row, work = made.rows("executions")
+    assert (check_row["status"], check_row["exit_code"]) == ("timeout", status)
+    assert check_row["argv"][3:] == ["nginx", "-t"]
+    assert (work["argv"], work["status"], work["exit_code"]) == ([], "error", None)
+    # One mutating call was carried out, whatever its check came to.
+    assert (made.run.mutating_calls, sum(made.run.actions.values())) == (1, 1)
+    # The run goes on: the next patch of the file is taken.
+    assert made.run.unusable is False and failures(made) == []
+    del lab.ends[NGINX_T], lab.takes[NGINX_T]
+    again = await patch(made, DEFAULT, unified(SITE, PORT, 1))
+    assert again.status == "ok" and holds(lab, DEFAULT)[0] == PORT.encode()
+
+
 @pytest.mark.parametrize("status", [2, 3, 64, 123, 128, 255])
 async def test_any_status_of_the_validator_s_own_but_0_rejects_the_patch(
     made: Rig, lab: Targets, spy: Spy, status: int
@@ -956,11 +986,27 @@ async def test_a_write_that_incus_does_not_confirm_closes_the_run_and_nothing_mo
     assert made.fake.artifacts[sha(SITE)] == SITE.encode()
 
 
-@pytest.mark.parametrize("status", [124, 137, 126, 127, 125])
+@pytest.mark.parametrize(
+    ("status", "seconds"),
+    [
+        # Before its time limit: the status is its own, or a kill by something else.
+        (124, 0.0),
+        (124, 29.5),
+        (137, 0.0),
+        (137, 29.5),
+        # Not there, not runnable, or ``timeout`` failed: at any time.
+        (126, 0.0),
+        (126, 30.0),
+        (127, 30.0),
+        (125, 0.0),
+        (125, 30.0),
+    ],
+)
 async def test_a_validator_that_did_not_run_to_an_end_of_its_own_closes_the_run(
-    made: Rig, lab: Targets, spy: Spy, status: int
+    made: Rig, lab: Targets, spy: Spy, status: int, seconds: float
 ) -> None:
     lab.ends[NGINX_T] = Ended(status, b"half", f"in {DEFAULT}\n".encode())
+    lab.takes[NGINX_T] = seconds
     before = tree(lab)
     await fails_as(made, "target_unusable", patch(made, DEFAULT, unified(SITE, PORT)))
     assert made.run.unusable is True
@@ -984,7 +1030,6 @@ async def test_a_validator_that_did_not_run_to_an_end_of_its_own_closes_the_run(
         (Known("output_lost", exit_code=0), "output_lost"),
         (Known("target_unusable", exit_code=124), "target_unusable"),
         (RuntimeError("S3cret"), "target_unusable"),
-        (Done(status="timeout", exit_code=124), "timeout"),
     ],
 )
 async def test_a_written_file_whose_check_has_no_end_that_is_known_closes_the_run(
@@ -998,6 +1043,18 @@ async def test_a_written_file_whose_check_has_no_end_that_is_known_closes_the_ru
     # The validator that was asked for is the path's, as the path's user.
     asked = [helper for helper, _ in stood.runner.helped if helper.program[0] != "realpath"]
     assert asked == [Helper(NGINX_T, 30, 5, KEEP, 33, 33)]
+
+
+async def test_a_check_that_reached_its_time_limit_is_a_check_that_failed(
+    stood: Rig, lab: Targets, spy: Spy
+) -> None:
+    stood.runner.checks = Done(status="timeout", exit_code=124)
+    result = await patch(stood, DEFAULT, unified(SITE, PORT))
+    assert result.error is not None and result.error.code == "validation_failed"
+    assert [content for _, _, content, *_ in spy.wrote] == [PORT.encode(), SITE.encode()]
+    assert stood.run.unusable is False
+    _, check_row, work = stood.rows("executions")
+    assert (check_row["status"], work["status"]) == ("timeout", "error")
 
 
 async def test_a_check_whose_end_is_not_recorded_closes_the_run(

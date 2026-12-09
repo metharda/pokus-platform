@@ -119,12 +119,17 @@ class Targets:
             own files answer then.
         hold: Set by a test to keep every command running until it is
             set again.
+        takes: The seconds a command takes by the client's clock, by the
+            same words; none for a command no entry names.
+        now: The client's clock, which a command moves on.
     """
 
     fake: FakeIncus
     client: incus.Incus
     ends: dict[tuple[str, ...], Ended] = field(default_factory=dict)
     hold: threading.Event | None = None
+    takes: dict[tuple[str, ...], float] = field(default_factory=dict)
+    now: float = 1000.0
 
     def ran(self, instance: str = INSTANCES["web"]) -> list[Execution]:
         """The commands that ran in INSTANCE."""
@@ -134,6 +139,7 @@ class Targets:
         if self.hold is not None:
             assert self.hold.wait(30)
         words = asked.argv[3:5]
+        self.now += self.takes.get(words, 0.0)
         if words not in self.ends and words[:1] == ("realpath",):
             return None
         return self.ends.get(words, Ended(0, b"active\n"))
@@ -180,7 +186,12 @@ def carried(
 def targets() -> Iterator[Targets]:
     """The instances of the tests' registration, running, each answering as `Targets` says."""
     fake = lab()
-    with incus.Incus(URL, "bench", transport=fake.transport("bench")) as client:
+    made: Targets | None = None
+
+    def clock() -> float:
+        return 1000.0 if made is None else made.now
+
+    with incus.Incus(URL, "bench", transport=fake.transport("bench"), clock=clock) as client:
         made = Targets(fake, client)
         for instance in (*INSTANCES.values(), PROBE_CLIENT):
             running(fake, instance)

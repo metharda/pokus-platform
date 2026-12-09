@@ -944,10 +944,13 @@ async def test_no_helper_runs_without_a_used_permit_in_the_node_of_its_call(
 
 
 @pytest.mark.parametrize("status", [124, 137, 126, 127])
+# A question about a path has no end at its time limit that is an answer, before it or after.
+@pytest.mark.parametrize("seconds", [0.0, 10.0, 16.0])
 async def test_a_helper_that_did_not_run_to_an_end_of_its_own_is_a_failure_with_what_is_known(
-    real: Rig, lab: Targets, status: int
+    real: Rig, lab: Targets, status: int, seconds: float
 ) -> None:
     lab.ends["realpath", "-e"] = Ended(status, b"half", b"timeout: it did not end\n")
+    lab.takes["realpath", "-e"] = seconds
     runner = lab.runner()
     helper = Helper(("realpath", "-e", "--", "/etc/nginx"), 10, 5, 8192)
     with real.sessions.call("agent", TOKEN, "call-1") as admitted:

@@ -23,10 +23,11 @@ path the call's node resolved (`potka_executor.paths`), in this order:
    it is written over.
 6. The path's **validator** runs in the node, as the user and the group
    the path names for it, never as root, under ``timeout``. Status 0: the
-   patch stands. Any other status of its own: the content that was read is
-   written back, and the model is told ``validation_failed`` with the
-   validator's lines that name the file. A path without a validator is
-   patched without a check, and the answer says so.
+   patch stands. Any other status of its own, or an end at its time limit:
+   the content that was read is written back, and the model is told
+   ``validation_failed`` with the validator's lines that name the file. A
+   path without a validator is patched without a check, and the answer
+   says so.
 
 What the model is told is an account of fixed keys, as JSON:
 
@@ -42,10 +43,10 @@ The other errors have no account: ``not_found``, ``not_a_file``,
 
 A file that was written and whose state is then not known is not left to
 a run that goes on. A write that Incus did not confirm, a validator that
-did not run to an end of its own, a check whose end was not recorded and
-a content that could not be written back all end the call as
-``target_unusable``, which closes the run. Nothing more is tried in the
-target then.
+did not run to an end of its own nor to its time limit, a check whose end
+was not recorded and a content that could not be written back all end
+the call as ``target_unusable``, which closes the run. Nothing more is
+tried in the target then.
 
 Where the path as the model gave it and the path its node resolved lie in
 patchable paths held to other rules (a link from nginx's configuration to
@@ -395,18 +396,24 @@ class Patches:
             raise Failure("target_unusable")
 
     async def _checked(self, ask: Ask, helper: Helper) -> Done:
-        """How the validator HELPER ended by itself, for a file that is written.
+        """How the validator HELPER ended, for a file that is written.
+
+        Returns:
+            Its end: ``ok``, an ``error`` with its own status, or
+            ``timeout`` at its time limit, which fails the check as an
+            ``error`` does.
 
         Raises:
             Failure: ``target_unusable``: it did not run to an end of its
-                own, or its end was not recorded. The file holds what no
-                check passed, and nothing more is done in its target.
+                own nor to its time limit, or its end was not recorded.
+                The file holds what no check passed, and nothing more is
+                done in its target.
         """
         ended: Done | None = None
         try:
             ended = await ask(helper)
         except Failure:
             pass
-        if ended is None or ended.status == "timeout":
+        if ended is None:
             raise Failure("target_unusable")
         return ended

@@ -471,7 +471,8 @@ Ask = Callable[[Helper], Awaitable[Done]]
 
 The helper runs under the call's permit and has a row of its own. What
 comes back is how it ended by itself: ``ok``, or an ``error`` with its
-status. A helper that did not run to such an end is a failure, raised
+status; or, for a validator, ``timeout`` when it was ended at its time
+limit. A helper that did not run to such an end is a failure, raised
 with its row written.
 """
 Handler = Callable[[Permit, Call, Ask], Awaitable[Done]]
@@ -501,14 +502,16 @@ class Commands(Protocol):
         """Run HELPER in INSTANCE, the node of the permit's call, and say how it ended.
 
         Returns:
-            ``ok`` for status 0; an ``error`` with its status for any
-            other status that is the program's own answer.
+            ``ok`` for status 0; ``timeout`` for a validator ended at its
+            time limit; an ``error`` with its status for any other status
+            that is the program's own answer.
 
         Raises:
             Failure: The infrastructure failed, or the helper did not
-                run to an answer of its own (ended by ``timeout``, not
-                there, not runnable): the target is unusable. A `Known`
-                when it had run.
+                run to an answer of its own (ended by ``timeout`` other
+                than as a validator at its limit, not there, not
+                runnable): the target is unusable. A `Known` when it had
+                run.
         """
 
 
@@ -935,7 +938,7 @@ class Pipeline:
 
         Returns:
             How it ended by itself: ``ok``, or an ``error`` with its
-            status.
+            status; or ``timeout``, a validator ended at its time limit.
 
         Raises:
             Failure: It did not run to an end of its own, or what it
