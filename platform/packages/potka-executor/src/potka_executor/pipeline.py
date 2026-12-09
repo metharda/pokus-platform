@@ -1068,10 +1068,15 @@ class Pipeline:
         check: PostCheck | None,
         truncated: bool,
     ) -> None:
-        """Record what was carried out: its outputs as artifacts, then its row, once."""
+        """Record what was carried out: its outputs as artifacts, then its row, once.
+
+        Outputs that are not taken are the failure's: the row has its word
+        and the status the work ended with, and names no artifact.
+        """
         names = await _or_failure(self._kept(done.stdout, done.stderr))
         if isinstance(names, Failure):
-            await self._lost(permit, work, names.failure, took)
+            known = Known(names.failure, exit_code=done.exit_code)
+            await self._lost(permit, work, names.failure, took, known)
             raise Failure(names.failure)
         said = _Said(
             status=done.status,

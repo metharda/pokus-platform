@@ -21,6 +21,7 @@ from potka_executor.errors import Failure, Refused
 from potka_executor.opa import Opa
 from potka_executor.orchestrator import Orchestrator
 from potka_executor.outputs import Stream
+from potka_executor.patch import entry_of, validator
 from potka_executor.pipeline import (
     Ask,
     Asked,
@@ -1163,14 +1164,72 @@ async def test_work_that_ends_as_a_failure_has_its_row_and_a_target_that_is_unus
 
 async def test_an_artifact_that_is_not_taken_is_a_failure_with_the_work_s_row(made: Rig) -> None:
     made.fake.faults["artifact"] = (500, b"")
+    made.runner.ends = Done(status="error", exit_code=3, stdout=Stream.whole(b"inactive\n"))
     await fails("artifact_unavailable", made.agent("get_service_status", STATUS))
     (ran,) = made.rows("executions")
-    assert (ran["status"], ran["stdout_artifact"], ran["stderr_artifact"]) == (
+    # The status the command ended with is known, and is kept; no artifact is named.
+    assert (ran["status"], ran["exit_code"], ran["stdout_artifact"], ran["stderr_artifact"]) == (
         "artifact_unavailable",
+        3,
         None,
         None,
     )
+    assert ran["truncated"] is False and ran["post_check"] is None
     assert len(made.runner.started) == 1 and failures(made) == ["artifact_unavailable"]
+
+
+async def test_the_row_of_a_path_s_question_whose_outputs_are_not_taken_keeps_its_status(
+    migrated_database: Database, opa_server: str
+) -> None:
+    patched: list[Call] = []
+
+    async def patch(permit: Permit, call: Call, ask: Ask) -> Done:
+        patched.append(call)
+        return Done(status="ok", stdout=Stream.whole(b"1 line changed\n"))
+
+    async with rig(migrated_database, opa_server, handlers={"apply_config_patch": patch}) as made:
+        made.sessions.diagnosed(RUN, Diagnosed(label="config.wrong_value", confidence=8 / 9))
+        await made.fake.decide(1, "approved")
+        made.fake.faults["artifact"] = (500, b"")
+        await fails("artifact_unavailable", made.agent("apply_config_patch", PATCH, META))
+        (asked,) = made.rows("executions")
+        assert asked["argv"][3:] == ["realpath", "-e", "--", PATCH["path"]]
+        # The question was answered with 0, and that is kept; no artifact is named.
+        assert (asked["status"], asked["exit_code"]) == ("artifact_unavailable", 0)
+        assert (asked["stdout_artifact"], asked["stderr_artifact"]) == (None, None)
+        # The handler acts on a question whose answer is recorded, or not at all.
+        assert patched == [] and failures(made) == ["artifact_unavailable"]
+
+
+async def test_the_row_of_a_validator_whose_outputs_are_not_taken_keeps_its_status(
+    migrated_database: Database, opa_server: str
+) -> None:
+    held: dict[str, Rig] = {}
+
+    async def patch(permit: Permit, call: Call, ask: Ask) -> Done:
+        node = permit.admitted.run.context.node("web")
+        assert node is not None
+        entry = entry_of(node, call.values["path"])
+        assert entry is not None
+        helper = validator(entry, 10)
+        assert helper is not None
+        held["made"].fake.faults["artifact"] = (500, b"")
+        return await ask(helper)
+
+    async with rig(migrated_database, opa_server, handlers={"apply_config_patch": patch}) as made:
+        held["made"] = made
+        made.sessions.diagnosed(RUN, Diagnosed(label="config.wrong_value", confidence=8 / 9))
+        made.runner.checks = Done(status="error", exit_code=1, stderr=Stream.whole(b"bad\n"))
+        await made.fake.decide(1, "approved")
+        await fails("artifact_unavailable", made.agent("apply_config_patch", PATCH, META))
+        asked, checked, handled = made.rows("executions")
+        assert (asked["status"], asked["exit_code"]) == ("ok", 0)
+        # The handler's own work ends as the failure its validator's row did.
+        assert (handled["argv"], handled["status"]) == ([], "artifact_unavailable")
+        # The validator ended with 1, and that is kept; no artifact is named.
+        assert checked["argv"][-2:] == ["nginx", "-t"]
+        assert (checked["status"], checked["exit_code"]) == ("artifact_unavailable", 1)
+        assert (checked["stdout_artifact"], checked["stderr_artifact"]) == (None, None)
 
 
 async def test_an_event_that_is_not_taken_is_a_failure_though_the_work_was_done(made: Rig) -> None:
