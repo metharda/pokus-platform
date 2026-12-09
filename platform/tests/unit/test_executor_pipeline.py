@@ -366,6 +366,54 @@ async def test_a_mutating_handler_s_call_moves_both_budgets_counters(
         assert made.rows("policy_decisions")[2]["rule_id"] == "repeat_budget"
 
 
+async def test_a_patch_whose_path_its_node_resolves_into_a_directory_of_systemd_s_is_refused(
+    migrated_database: Database, opa_server: str
+) -> None:
+    patched: list[Call] = []
+
+    async def patch(permit: Permit, call: Call, ask: Ask) -> Done:
+        patched.append(call)
+        return Done(status="ok", stdout=Stream.whole(b"1 line changed\n"))
+
+    async with rig(migrated_database, opa_server, handlers={"apply_config_patch": patch}) as made:
+        made.sessions.diagnosed(RUN, Diagnosed(label="config.wrong_value", confidence=8 / 9))
+        made.runner.resolves = Done(
+            status="ok", exit_code=0, stdout=Stream.whole(b"/srv/conf/units/systemd/a.conf\n")
+        )
+        await made.fake.decide(1, "approved")
+        asked = {"node": "web", "path": "/srv/conf/link/a.conf", "diff": PATCH["diff"]}
+        out = await made.agent("apply_config_patch", asked, META)
+        # In the patchable path as text, and in a directory named systemd: nothing is read.
+        assert (out.status, out.error is not None and out.error.code) == ("error", "link_outside")
+        assert patched == [] and made.handled == []
+        programs = [row["argv"][3:5] for row in made.rows("executions")]
+        assert programs == [["realpath", "-e"], ["realpath", "-m"]]
+
+
+async def test_a_patch_whose_path_would_lead_into_a_directory_of_systemd_s_is_told_link_outside(
+    migrated_database: Database, opa_server: str
+) -> None:
+    patched: list[Call] = []
+
+    async def patch(permit: Permit, call: Call, ask: Ask) -> Done:
+        patched.append(call)
+        return Done(status="ok")
+
+    async with rig(migrated_database, opa_server, handlers={"apply_config_patch": patch}) as made:
+        made.sessions.diagnosed(RUN, Diagnosed(label="config.wrong_value", confidence=8 / 9))
+        said = b"realpath: /srv/conf/link/a.conf: No such file or directory\n"
+        made.runner.resolves = Done(status="error", exit_code=1, stderr=Stream.whole(said))
+        made.runner.would = Done(
+            status="ok", exit_code=0, stdout=Stream.whole(b"/srv/conf/units/systemd/a.conf\n")
+        )
+        await made.fake.decide(1, "approved")
+        asked = {"node": "web", "path": "/srv/conf/link/a.conf", "diff": PATCH["diff"]}
+        out = await made.agent("apply_config_patch", asked, META)
+        # Not there, and it would lead where no patch goes: what it would be is not told.
+        assert (out.status, out.error is not None and out.error.code) == ("error", "link_outside")
+        assert patched == [] and made.handled == []
+
+
 async def test_a_low_risk_action_that_is_confident_runs_and_is_counted(made: Rig) -> None:
     made.sessions.diagnosed(RUN, STOPPED)
     result = await made.agent("start_service", STATUS, META)

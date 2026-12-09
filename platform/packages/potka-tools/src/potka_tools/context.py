@@ -12,8 +12,10 @@ It holds nothing of an instance (no name, no address) and nothing of a
 scenario: only what a description of the system says. The service that
 registers a run's targets fills it; here its form is checked, in the same
 forms a description of the system has, and its content is not doubted,
-with one exception: a list of directives that names one no patch may
-write (`potka_core.directives`) is refused here too, whoever wrote it. An
+with two exceptions, refused here too, whoever wrote them: a list of
+directives that names one no patch may write (`potka_core.directives`),
+and a patchable path that is a unit of systemd's, lies in or holds a place
+whose files are run or a directory of systemd's (`potka_core.places`). An
 error of its form shows the place and never the input.
 """
 
@@ -22,6 +24,13 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from potka_core.directives import is_name, never
+from potka_core.places import (
+    holds_command_place,
+    holds_systemd_directory,
+    in_command_place,
+    in_systemd_directory,
+    is_unit_file,
+)
 from potka_core.shells import is_shell
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, model_validator
 
@@ -84,6 +93,19 @@ def _directive(value: str) -> str:
     return value
 
 
+def _patchable(value: str) -> str:
+    # The catalog's lint holds a description to the same five; a run's context is held anew.
+    if (
+        is_unit_file(value)
+        or in_command_place(value)
+        or in_systemd_directory(value)
+        or holds_command_place(value)
+        or holds_systemd_directory(value)
+    ):
+        raise ValueError("a place whose files are run, or systemd's")
+    return value
+
+
 Directive = Annotated[str, AfterValidator(_directive)]
 """The name of a directive of nginx's configuration that a patch may write."""
 Runner = Annotated[int, Field(ge=1, le=2**31 - 1)]
@@ -98,8 +120,8 @@ def _twice(what: str, values: tuple[str, ...]) -> None:
 class Patchable(Model):
     """A path a tool may patch, what a patch may write there, and the command that checks it."""
 
-    path: AbsolutePath
-    """A file, or a directory for every file below it."""
+    path: Annotated[AbsolutePath, AfterValidator(_patchable)]
+    """A file, or a directory for every file below it; never where files are run."""
     format: Literal["nginx", "plain"]
     """What the files are: nginx's configuration, or files of which nothing is run."""
     directives: tuple[Directive, ...] | None

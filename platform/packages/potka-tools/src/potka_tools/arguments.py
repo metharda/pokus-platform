@@ -14,7 +14,9 @@ the error; within a check, the first argument in name order:
    float, a string and a path are printable ASCII;
 3. the node is one of the run's;
 4. a value with a source is in that list of the node;
-5. a path, made normal, is allowed;
+5. a path, made normal, is allowed: a patchable one never a unit of
+   systemd's, in a place whose files are run or in a directory of systemd's
+   (`potka_core.places`), whatever the node's patchable paths say;
 6. a value that is a whole element of the tool's command, or of the command
    that checks it afterwards, is not empty and does not begin with ``-``.
    This is a floor under every tool, so that no value reads as an option;
@@ -47,6 +49,7 @@ from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
 import jsonschema
+from potka_core.places import in_command_place, in_systemd_directory, is_unit_file
 
 from potka_tools.context import Context, NodeContext
 from potka_tools.registry import FORBIDDEN, NODES, Arg, Tool
@@ -286,7 +289,15 @@ def _allowed(arg: Arg, node: NodeContext | None, normal: str) -> bool:
     if node is None:
         return False
     if arg.source == "context.node.patchable_paths":
-        return within(normal, node.patchable)
+        # The run's registration holds its patchable paths to the same places; this holds the
+        # path itself, as given and as its node resolved it. A unit's file is told by its name
+        # wherever it lies: systemd can be given one from any directory.
+        return (
+            within(normal, node.patchable)
+            and not is_unit_file(normal)
+            and not in_command_place(normal)
+            and not in_systemd_directory(normal)
+        )
     return within(normal, node.readable)
 
 

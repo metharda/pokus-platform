@@ -18,8 +18,8 @@ How the command's end is read (GNU realpath, coreutils 9.4):
 
 - Status 0 and one line that is an absolute path: the answer. It need not
   pass the rule; a path that does not (a place the tool may not be given,
-  a refused root, a name that is not printable ASCII) is the model's
-  ``link_outside``.
+  a refused root, a name that is not printable ASCII, for a patch a unit or
+  a place whose files are run) is the model's ``link_outside``.
 - Status 1 with nothing printed and one line of errors that ends with one
   of the three texts of `CANNOT`: the path, or a part of it, is not
   there, is no directory where one must be, or leads in a circle. The

@@ -51,6 +51,9 @@ tried in the target then.
 Where the path as the model gave it and the path its node resolved lie in
 patchable paths held to other rules (a link from nginx's configuration to
 a plain path), the call is refused as ``link_outside``: nothing is read.
+So is a path its node resolves to a unit's file, into a place whose files
+are run or into a directory named ``systemd``, wherever the run's patchable
+paths lie: the rule a patchable path is held to refuses those by itself.
 
 Between the path's answer and the write the target can change, as for
 every tool with a path: what was resolved is the path at that moment.

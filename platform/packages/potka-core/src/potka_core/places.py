@@ -2,10 +2,11 @@
 
 One list for everything that keeps a written file from becoming a command
 without anything else being asked: the fault primitives that write a file,
-and the catalog lint's rule on the paths a tool may patch. The list is of
-the places that are known, and no proof: that a file elsewhere is read by
+and, for the paths a tool may patch, the catalog lint's rule, a run's
+registration and the check of every patch's path. The list is of the
+places that are known, and no proof: that a file elsewhere is read by
 nothing that runs what it says is its author's to hold. The names of
-systemd's units and directories below are the lint's alone: a fault writes
+systemd's units and directories below are not the faults': a fault writes
 where its scenario's author declared, and is held to the list.
 
 A unit file is told by its name wherever it lies, and so is a directory of

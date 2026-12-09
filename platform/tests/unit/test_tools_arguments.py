@@ -9,7 +9,7 @@ import jsonschema
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
-from potka_core import directives
+from potka_core import directives, places
 from potka_testing import patchable
 from potka_testing.tool_context import context
 from potka_testing.tools import (
@@ -814,6 +814,112 @@ def test_a_context_s_patchable_path_in_its_other_forms() -> None:
     for name in ("a", "a" * 64, "log_format", "includes", "proxy_set_header"):
         listed = patched(patchable.nginx("/a", directives=[name])).nodes[0].patchable_paths[0]
         assert listed.directives == (name,)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/app/job.timer",  # a unit, wherever it lies
+        "/srv/units/job.service.d",
+        "/etc/cron.d/job",  # in a place whose files are run
+        "/etc/sudoers",
+        "/usr/local/lib/systemd/system",  # in a directory named systemd
+        "/srv/systemd",
+        "/etc",  # holds a place whose files are run
+        "/var/spool",
+        "/home/user/.config",  # holds a directory of systemd's
+        "/run/user/1000",
+    ],
+)
+def test_a_context_s_patchable_path_is_never_where_files_are_run(path: str) -> None:
+    for entry in (patchable.plain(path), patchable.nginx(path)):
+        with pytest.raises(ValueError, match="a place whose files are run, or systemd's") as raised:
+            patched(entry)
+        assert path not in str(raised.value)
+    # Read, such a path is no patch's: the rule is the patchable paths'.
+    data = json.loads(CONTEXT.model_dump_json())
+    data["nodes"][0]["readable_paths"] = [path]
+    assert Context.model_validate_json(json.dumps(data), strict=True).node("web") is not None
+
+
+def test_a_context_asks_the_lint_s_own_tests_of_a_place() -> None:
+    for name in (
+        "is_unit_file",
+        "in_command_place",
+        "in_systemd_directory",
+        "holds_command_place",
+        "holds_systemd_directory",
+    ):
+        assert vars(context_models)[name] is vars(places)[name], name
+
+
+# A context that its registration would refuse, built past its checks: the call is held anyway.
+_UNCHECKED = CONTEXT.model_copy(
+    update={
+        "nodes": (
+            CONTEXT.nodes[0].model_copy(
+                update={
+                    "patchable_paths": (
+                        CONTEXT.nodes[0].patchable_paths[0].model_copy(update={"path": "/etc"}),
+                        CONTEXT.nodes[0].patchable_paths[1],
+                    )
+                }
+            ),
+            CONTEXT.nodes[1],
+        )
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/etc/cron.d/job",
+        "/etc/systemd/system/a.conf",
+        "/etc/profile",
+        "/etc/x/systemd/a",
+        "/etc/app/app.service",
+    ],
+)
+def test_a_patch_s_path_is_never_where_files_are_run_whatever_the_context_says(path: str) -> None:
+    assert path.startswith("/etc/") and "/etc" in _UNCHECKED.node("web").patchable  # type: ignore[union-attr]
+    error = refusal(PATCH, {"node": "web", "path": path, "diff": "x"}, _UNCHECKED)
+    assert (error.code, error.argument) == ("path_not_allowed", "path")
+    # So is the path its node resolved, for a call that passed.
+    call = check(PATCH, {"node": "web", "path": "/etc/nginx/a", "diff": "x"}, _UNCHECKED)
+    with pytest.raises(ArgumentError, match=r"^path: not a path this tool may be given$"):
+        resolved(call, _UNCHECKED, "path", path)
+    # Reading it is no patch: the rule holds a patchable path alone.
+    assert check(READ, {"node": "web", "path": path}, _UNCHECKED).args["path"] == path
+
+
+def test_a_patch_below_a_patchable_directory_is_never_a_unit_nor_in_a_directory_of_systemd() -> (
+    None
+):
+    for path in (
+        "/srv/conf/systemd",
+        "/srv/conf/systemd/a.conf",
+        "/srv/conf/a/systemd/b",
+        "/srv/conf/app.service",
+        "/srv/conf/backup.timer",
+        "/srv/conf/app.service.d/override.conf",
+        "/srv/conf/service.d/a.conf",
+    ):
+        error = refusal(PATCH, {"node": "web", "path": path, "diff": "x"})
+        assert (error.code, error.argument) == ("path_not_allowed", "path")
+        call = check(PATCH, {"node": "web", "path": "/srv/conf/a", "diff": "x"}, CONTEXT)
+        with pytest.raises(ArgumentError, match=r"^path: not a path this tool may be given$"):
+            resolved(call, CONTEXT, "path", path)
+    # Its other files, and names that only look like one, are patched as before.
+    for path in (
+        "/srv/conf/a",
+        "/srv/conf/systemd.conf",
+        "/srv/conf/my-systemd/a",
+        "/srv/conf/app.service.bak",
+        "/srv/conf/services.d/a",
+        "/srv/conf",
+    ):
+        assert check(PATCH, {"node": "web", "path": path, "diff": "x"}, CONTEXT).node == "web"
 
 
 def test_a_context_answers_by_alias_and_gives_a_probe_an_address_by_alias() -> None:
