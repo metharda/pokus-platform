@@ -50,6 +50,10 @@ A call that is unknown, does not fit or is denied by the policy ends at step 3 w
 
 Commands run through Incus as lists of arguments under `timeout`: no shell reads them, and the executor runs no program of its own on its host.
 
+Between the node's answer about a path and the tool's act, the target can change: a process inside it could put a link where a directory was, and the tool would follow it. A model cannot do that: it has no shell, a run's calls are carried out one at a time, and no tool makes a link. Such a change needs a process inside the target changing the link at that moment, and Incus resolves the file operation inside the instance, so the worst case stays inside one disposable target and never reaches the host.
+
+A patch's path, as the model gave it and as its node answered for it, may be no unit of systemd's and may lie in no place whose files are run, such as cron's tables, and in no directory of systemd's, whatever the run's patchable paths say; past that answer, the limit above holds. A run whose registration names such a patchable path is refused.
+
 ## What a model is told
 
 A result has one of four statuses:
