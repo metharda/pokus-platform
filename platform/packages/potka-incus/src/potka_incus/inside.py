@@ -3,7 +3,10 @@
 A test's stand-in for what lives in a target. Nothing here runs a program:
 a command is answered from what the test scripted for exactly that list of
 arguments (or by a function the test gave), and a command nobody scripted
-fails the test.
+fails the test. One command is answered from the files themselves when no
+script knows it: ``realpath -e -- <path>``, alone or under ``timeout``, with
+the statuses and the texts of GNU realpath (coreutils 9.4), so that what
+resolves a path in a target can be tested against links that are there.
 
 The files are a tree of directories, regular files and symbolic links with
 owners and modes. A path is looked up as Linux looks one up: every symbolic
@@ -24,9 +27,10 @@ quota (``btrfs``).
 from __future__ import annotations
 
 import posixpath
+import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Final, Literal
 
 Kind = Literal["file", "directory", "symlink"]
 # A full root disk's error by the storage pool's driver, and the root file system that an
@@ -46,6 +50,26 @@ MESSAGES = {
     "ENOTEMPTY": "directory not empty",
 }
 MAX_LINKS = 40
+REALPATH: Final = ("realpath", "-e", "--")
+# The same program asked where a path would lead, whatever of it exists.
+REALPATH_MISSING: Final = ("realpath", "-m", "--")
+# GNU realpath follows links itself: any number of them, and it takes for a circle only
+# what comes again after its first links.
+_FREE_LINKS: Final = 20
+# The links after which these files take a path for one whose links never end.
+_ENDLESS: Final = 1000
+# The paths GNU realpath writes as they are in its error's text; any other it quotes.
+_UNQUOTED: Final = re.compile(r"[A-Za-z0-9/._+-]+")
+# How ``timeout`` ends a command that did not end by itself.
+_TIMED_OUT: Final = 124
+# What GNU realpath says of a path it cannot resolve, by the error; its status is 1.
+REALPATH_SAYS: Final = {
+    "ENOENT": "No such file or directory",
+    "ENOTDIR": "Not a directory",
+    "ELOOP": "Too many levels of symbolic links",
+}
+# The three elements with which ``timeout`` stands before a command.
+_UNDER_TIMEOUT: Final = (r"timeout", r"--kill-after=[0-9]+s", r"[0-9]+s")
 
 
 class Problem(Exception):
@@ -223,6 +247,66 @@ class Inside:
         done, found, _ = self._find(path, True)
         if found is None:
             raise Problem("ENOENT", path)
+        return done
+
+    def canonical(self, path: str, *, missing: bool = False) -> str | None:
+        """PATH as GNU ``realpath`` prints it: with ``-e``, or with ``-m`` when MISSING.
+
+        The program follows links itself, so the kernel's limit of links
+        (`realpath`) is not its own: it follows any number, and takes for
+        a circle only what comes again, the same link with the same rest
+        of the path, after its first 20 links. With ``-m`` nothing need
+        exist: a part that is missing, or that comes after a file, is
+        kept as a name, ``..`` takes the last name away, and a circle
+        ends at the link at which it was seen again.
+
+        Returns:
+            The path; None when the links never end (a link that names a
+            path through itself), on which the real program does not end
+            either.
+
+        Raises:
+            Problem: Without MISSING, as :meth:`realpath`.
+            ValueError: PATH is not absolute: a test's mistake.
+        """
+        if not isinstance(path, str) or not path.startswith("/"):
+            raise ValueError(f"not an absolute path: {path!r}")
+        todo = self._parts(path)
+        done, followed = "/", 0
+        seen: set[tuple[str, tuple[str, ...]]] = set()
+        while todo:
+            part = todo.pop(0)
+            if part in ("", "."):
+                continue
+            if part == "..":
+                done = posixpath.dirname(done)
+                continue
+            here = posixpath.join(done, part)
+            node = self.nodes.get(here)
+            if node is None:
+                if not missing:
+                    raise Problem("ENOENT", path)
+                done = here
+                continue
+            if node.kind == "symlink":
+                followed += 1
+                if followed > _ENDLESS:
+                    return None
+                if followed > _FREE_LINKS:
+                    again = (here, tuple(todo))
+                    if again in seen:
+                        if not missing:
+                            raise Problem("ELOOP", path)
+                        done = here
+                        continue
+                    seen.add(again)
+                target = node.content.decode()
+                todo = self._parts(target) + todo
+                done = "/" if target.startswith("/") else done
+                continue
+            if todo and node.kind != "directory" and not missing:
+                raise Problem("ENOTDIR", path)
+            done = here
         return done
 
     def lookup(self, path: str) -> tuple[str, Node]:
@@ -433,8 +517,47 @@ class Inside:
         """
         self._answers.append(function)
 
+    def resolved(self, argv: Sequence[str]) -> Ended | None:
+        """How ``realpath -e -- <path>`` or ``-m`` ends on these files; None for any other command.
+
+        The command is known alone and under ``timeout`` (``timeout
+        --kill-after=<k>s <t>s realpath -e -- <path>``), with exactly one
+        absolute path. Status 0 prints the path (:meth:`canonical`) and a
+        line feed; status 1 prints to the error stream, as GNU realpath
+        does, ``realpath: <the path as given>: <the error>``. On links
+        that never end the real program does not end: under ``timeout``
+        that is status 124, and alone it is no end these files can give.
+        A path the real program would quote in its error's text is not
+        answered either: these files do not make that form.
+        """
+        program = tuple(argv)
+        under = len(program) > len(_UNDER_TIMEOUT) and all(
+            re.fullmatch(form, said) for form, said in zip(_UNDER_TIMEOUT, program, strict=False)
+        )
+        if under:
+            program = program[len(_UNDER_TIMEOUT) :]
+        if len(program) != len(REALPATH) + 1 or program[:-1] not in (REALPATH, REALPATH_MISSING):
+            return None
+        path = program[-1]
+        if not path.startswith("/"):
+            # The real program reads it from its directory, which these files do not have.
+            return None
+        try:
+            real = self.canonical(path, missing=program[:-1] == REALPATH_MISSING)
+        except Problem as problem:
+            if not _UNQUOTED.fullmatch(path):
+                return None
+            return Ended(1, b"", f"realpath: {path}: {REALPATH_SAYS[problem.error]}\n".encode())
+        if real is None:
+            return Ended(_TIMED_OUT) if under else None
+        return Ended(0, real.encode() + b"\n")
+
     def run(self, execution: Execution) -> Ended:
         """Record a command and end it as scripted; the last script that knows it wins.
+
+        ``realpath -e`` and ``realpath -m`` are answered from the files
+        when no script knows the command (:meth:`resolved`): a test that
+        scripts it decides.
 
         Raises:
             AssertionError: Nothing scripted this command: the test fails.
@@ -444,4 +567,7 @@ class Inside:
             ended = answer(self, execution)
             if ended is not None:
                 return ended
+        from_files = self.resolved(execution.argv)
+        if from_files is not None:
+            return from_files
         raise AssertionError(f"no answer scripted for the command {list(execution.argv)}")

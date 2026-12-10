@@ -17,6 +17,7 @@ SOURCES = Path(__file__).resolve().parents[2] / "packages" / "potka-incus" / "sr
 # Every module the package imports, the standard library's and httpx's by their first name:
 # what a client of an HTTPS API needs, and none that is there to start programs. Of uuid
 # the package builds an identifier from a number; what asks the machine for one is refused.
+# Of time the client reads a clock, for how long the wait for a command took.
 IMPORTED = {
     "__future__",
     "collections",
@@ -29,6 +30,7 @@ IMPORTED = {
     "posixpath",
     "re",
     "ssl",
+    "time",
     "types",
     "typing",
     "uuid",
@@ -53,8 +55,9 @@ def test_the_client_makes_every_call_of_the_extract_and_has_no_other() -> None:
         "instance": lambda: bench.instance("web"),
         "state": lambda: bench.state("web"),
         "exec": lambda: bench.exec("web", ["true"]),
+        "exec_capped": lambda: bench.exec_capped("web", ["true"], keep=1, count=1),
         "write_file": lambda: bench.write_file("web", "/a", b"x"),
-        "read_file": lambda: bench.read_file("web", "/a"),
+        "read_file": lambda: (bench.read_file("web", "/a"), bench.read_file("web", "/a", most=1)),
         "list_directory": lambda: bench.list_directory("web", "/"),
         "delete_file": lambda: bench.delete_file("web", "/a"),
         "stop": lambda: bench.stop("web"),
@@ -221,6 +224,7 @@ def test_the_package_imports_only_what_is_listed_here() -> None:
     assert [source.name for source in sources] == [
         "__init__.py",
         "client.py",
+        "environment.py",
         "fake.py",
         "inside.py",
         "units.py",

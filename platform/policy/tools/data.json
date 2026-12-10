@@ -10,7 +10,7 @@
     ],
     "mutating": true,
     "risk": "medium",
-    "version": 1
+    "version": 3
   },
   "check_disk_usage": {
     "applicable_categories": [],
@@ -61,7 +61,7 @@
     ],
     "mutating": true,
     "risk": "high",
-    "version": 1
+    "version": 2
   },
   "docker_restart_container": {
     "applicable_categories": [
@@ -72,7 +72,7 @@
     ],
     "mutating": true,
     "risk": "low",
-    "version": 1
+    "version": 2
   },
   "docker_start_container": {
     "applicable_categories": [
@@ -81,7 +81,7 @@
     ],
     "mutating": true,
     "risk": "low",
-    "version": 1
+    "version": 2
   },
   "flush_firewall": {
     "applicable_categories": [],
@@ -110,13 +110,13 @@
     ],
     "mutating": true,
     "risk": "high",
-    "version": 1
+    "version": 2
   },
   "list_dir": {
     "applicable_categories": [],
     "mutating": false,
     "risk": "read",
-    "version": 1
+    "version": 2
   },
   "list_failed_units": {
     "applicable_categories": [],
@@ -161,7 +161,7 @@
     ],
     "mutating": true,
     "risk": "low",
-    "version": 1
+    "version": 2
   },
   "nginx_test_config": {
     "applicable_categories": [],
@@ -197,7 +197,7 @@
     "applicable_categories": [],
     "mutating": false,
     "risk": "read",
-    "version": 1
+    "version": 2
   },
   "reboot": {
     "applicable_categories": [],
@@ -224,7 +224,7 @@
     ],
     "mutating": true,
     "risk": "medium",
-    "version": 1
+    "version": 3
   },
   "remove_package": {
     "applicable_categories": [],
@@ -262,7 +262,7 @@
     ],
     "mutating": true,
     "risk": "medium",
-    "version": 1
+    "version": 2
   },
   "rotate_logs": {
     "applicable_categories": [
@@ -271,7 +271,7 @@
     ],
     "mutating": true,
     "risk": "medium",
-    "version": 1
+    "version": 2
   },
   "start_service": {
     "applicable_categories": [
@@ -292,7 +292,7 @@
     ],
     "mutating": true,
     "risk": "low",
-    "version": 1
+    "version": 2
   },
   "stop_service": {
     "applicable_categories": [
@@ -304,7 +304,7 @@
     ],
     "mutating": true,
     "risk": "high",
-    "version": 1
+    "version": 2
   },
   "tail_journal": {
     "applicable_categories": [],
@@ -318,6 +318,6 @@
     ],
     "mutating": true,
     "risk": "medium",
-    "version": 1
+    "version": 2
   }
 }

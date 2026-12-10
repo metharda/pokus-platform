@@ -13,6 +13,7 @@ from potka_core.catalog.lint import (
     LOAD_PRIMITIVES,
     PRIMITIVES,
     PROBES,
+    WRITERS,
     Finding,
     Library,
     is_control,
@@ -196,6 +197,11 @@ def test_a_scenario_names_a_blueprint_of_the_catalog(catalog: Path) -> None:
             "params",
             f"preconditions.0: disk_usage_below: {no_node}",
         ),
+        (
+            "scenarios/FIXTURE-002/1/scenario.yaml",
+            "written",
+            "inject.0: disk.fill: its node is no node of the blueprint fixture-web",
+        ),
     ]
     edit_yaml(catalog, f"{TWO}/scenario.yaml", lambda d: d.update(blueprint="fixture-web-app"))
     edit_yaml(catalog, f"{CONTROL}/scenario.yaml", lambda d: d.update(blueprint="web"))
@@ -216,7 +222,7 @@ def test_a_scenario_names_a_blueprint_of_the_catalog(catalog: Path) -> None:
 def test_every_step_names_a_known_primitive_or_probe(catalog: Path) -> None:
     def scenario(d: Any) -> None:
         d["preconditions"].append({"probe": "http_gets", "params": {}})
-        written = {"node": "web", "path": "/etc/motd", "content": "hello\n"}
+        written = {"node": "web", "path": "/srv/fixture-app/index.html", "content": "hello\n"}
         d["setup"].append({"primitive": "file.write", "params": written})
         d["setup"].append({"primitive": "file.writes", "params": {}})
         d["inject"].insert(0, {"primitive": "nginx.corrupt", "params": {}})
@@ -265,9 +271,10 @@ def test_every_primitive_and_probe_name_is_accepted(catalog: Path) -> None:
 
     edit_yaml(catalog, f"{CONTROL}/scenario.yaml", scenario)
     # Every name is known. What else such a step lacks is other rules' to find: a tool no
-    # golden image carries, the primitives that work through a background component, and
-    # those that need what no golden image has. The steps' parameters, which are none, are
-    # the rule params' to find: the library is left out here.
+    # golden image carries, the primitives that work through a background component,
+    # those that need what no golden image has, and those that write a file and name
+    # none. The steps' parameters, which are none, are the rule params' to find: the
+    # library is left out here.
     path = f"{CONTROL}/scenario.yaml"
     unsupported = ("app.bad_config", "dns.break_resolver", "dns.wrong_record", "docker.crashloop")
     expected = []
@@ -291,7 +298,10 @@ def test_every_primitive_and_probe_name_is_accepted(catalog: Path) -> None:
                 "it must name its node, component, setting outright, as text without a parameter"
             )
             expected.append((path, "load", f"setup.{index}: {name}: {unnamed}"))
-    assert len(expected) == 15
+        if name in WRITERS:
+            nowhere = "it must give its node and its path, each as text"
+            expected.append((path, "written", f"setup.{index}: {name}: {nowhere}"))
+    assert len(expected) == 24
     assert found(catalog, Library({}, {})) == sorted(expected)
 
 
@@ -336,11 +346,11 @@ def test_a_ground_truth_uses_only_its_scenarios_parameters(catalog: Path) -> Non
 @pytest.mark.parametrize(
     ("scenario_id", "control"),
     [
-        ("CONTROL-000", True),
+        ("CONTROL-999", True),
         ("FIXTURE-CONTROL-000", True),
         ("CONTROL-ABC-123", True),
         ("FIXTURE-001", False),
-        ("NGINX-001", False),
+        ("EXAMPLE-001", False),
         ("CONTROLLER-001", False),
         ("CONTROL001-001", False),
         ("XCONTROL-001", False),
@@ -396,7 +406,7 @@ def test_a_control_scenario_accepts_none_only_has_no_action_and_injects_nothing(
 def test_a_control_scenario_may_prepare_its_target(catalog: Path) -> None:
     def prepared(d: Any) -> None:
         edit = {"edit": "set_key", "key": "workers", "value": "2"}
-        prepared_file = {"node": "web", "path": "/etc/fixture-web/app.conf", "edits": [edit]}
+        prepared_file = {"node": "web", "path": "/etc/fixture-app/app.conf", "edits": [edit]}
         d["setup"].append({"primitive": "file.mutate", "params": prepared_file})
         d["preconditions"].append({"probe": "load_below", "params": {"node": "web"}})
 

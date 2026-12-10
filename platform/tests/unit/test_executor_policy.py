@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, get_args
 
@@ -40,7 +41,7 @@ BUDGETS = Budgets(max_mutating_calls=5, max_same_action_repeats=2)
 THRESHOLDS = Thresholds(min_action_confidence=0.6, min_diagnosis_confidence=0.5)
 COUNTERS = Counters(steps=7, mutating_calls=1, same_action_repeats=0)
 DIAGNOSIS = Diagnosis(present=True, label="service.stopped", confidence=0.82)
-META = {"action_confidence": 0.71, "rationale": "It is stopped.", "expected_effect": "It runs."}
+META = {"rationale": "It is stopped.", "expected_effect": "It runs.", "action_confidence": 7}
 DIFF = "--- a/default\n+++ b/default\n@@ -1 +1 @@\n-listen 81;\n+listen 80;\n"
 PATCH = {"node": "web", "path": "/etc/nginx/sites-available/default", "diff": DIFF}
 
@@ -87,7 +88,7 @@ def test_a_valid_mutating_call_is_asked_about_whole() -> None:
         },
         "call": {"valid": True, "error": None},
         "args": {"node": "web", "unit": "nginx.service"},
-        "meta": {"action_confidence": 0.71},
+        "meta": {"action_confidence": 7 / 9},
         "diagnosis": {"present": True, "label": "service.stopped", "confidence": 0.82},
         "counters": {"steps": 7, "mutating_calls": 1, "same_action_repeats": 0},
         "budgets": {"max_mutating_calls": 5, "max_same_action_repeats": 2},
@@ -246,7 +247,7 @@ def test_a_caller_or_a_mode_the_bundle_does_not_know_is_refused(caller: str, mod
             "known": False,
             "offered": False,
             "error": UNKNOWN_TOOL,
-            "meta": Meta(0.5, "a", "b"),
+            "meta": Meta(5 / 9, "a", "b", 5),
         },
     ],
     ids=["neither", "known-and-unknown", "offered-and-not", "a-statement-without-a-call"],
@@ -312,17 +313,24 @@ def test_the_closed_list_is_the_argument_checks_codes_and_the_three_before_them(
         assert asked(judged)["call"] == {"valid": False, "error": code}
 
 
+UNKNOWN = "an unknown tool is offered to no one and is nothing but unknown"
+WHETHER = "whether a tool is known, and offered, is true or false"
+
+
 @pytest.mark.parametrize(
-    "judged",
+    ("judged", "why"),
     [
-        {"name": "x", "known": False, "offered": True, "error": UNKNOWN_TOOL},
-        {"name": "x", "known": False, "offered": False, "error": "bad_form"},
-        {"name": "x", "known": False, "offered": False, "error": NOT_OFFERED},
-        {"name": "x", "known": False, "offered": False, "error": "forbidden"},
-        {"name": "docker_ps", "known": True, "offered": False, "error": "path_not_allowed"},
-        {"name": "docker_ps", "known": True, "offered": "yes", "error": "bad_form"},
-        {"name": "docker_ps", "known": 1, "offered": True, "error": "bad_form"},
-        {"name": "docker_ps", "known": True, "offered": None, "error": NOT_OFFERED},
+        ({"name": "x", "known": False, "offered": True, "error": UNKNOWN_TOOL}, UNKNOWN),
+        ({"name": "x", "known": False, "offered": False, "error": "bad_form"}, UNKNOWN),
+        ({"name": "x", "known": False, "offered": False, "error": NOT_OFFERED}, UNKNOWN),
+        ({"name": "x", "known": False, "offered": False, "error": "forbidden"}, UNKNOWN),
+        (
+            {"name": "docker_ps", "known": True, "offered": False, "error": "path_not_allowed"},
+            "the arguments of a tool that is not offered are never checked",
+        ),
+        ({"name": "docker_ps", "known": True, "offered": "yes", "error": "bad_form"}, WHETHER),
+        ({"name": "docker_ps", "known": 1, "offered": True, "error": "bad_form"}, WHETHER),
+        ({"name": "docker_ps", "known": True, "offered": None, "error": NOT_OFFERED}, WHETHER),
     ],
     ids=[
         "unknown-and-offered",
@@ -335,21 +343,21 @@ def test_the_closed_list_is_the_argument_checks_codes_and_the_three_before_them(
         "offered-as-nothing",
     ],
 )
-def test_what_is_said_of_a_tool_agrees_with_itself(judged: dict[str, Any]) -> None:
-    with pytest.raises(ValueError):
+def test_what_is_said_of_a_tool_agrees_with_itself(judged: dict[str, Any], why: str) -> None:
+    with pytest.raises(ValueError, match=f"^{re.escape(why)}$"):
         Judged(**judged)
 
 
 def test_a_mutating_call_says_how_sure_it_is_and_no_other_call_does() -> None:
     action = checked("restart_service", {"node": "web", "unit": "nginx.service"})
     read = checked("get_service_status", {"node": "web", "unit": "nginx.service"})
-    said = Meta(0.71, "It is stopped.", "It runs.")
+    said = Meta(7 / 9, "It is stopped.", "It runs.", 7)
     with pytest.raises(ValueError, match="a mutating call says how sure it is"):
         Judged(name="restart_service", known=True, offered=True, call=action)
     with pytest.raises(ValueError, match="a mutating call says how sure it is"):
         Judged(name="get_service_status", known=True, offered=True, call=read, meta=said)
     whole = Judged(name="restart_service", known=True, offered=True, call=action, meta=said)
-    assert asked(whole)["meta"] == {"action_confidence": 0.71}
+    assert asked(whole)["meta"] == {"action_confidence": 0.7777777777777778}
     assert (
         asked(Judged(name="get_service_status", known=True, offered=True, call=read))["meta"] == {}
     )
@@ -360,16 +368,13 @@ def test_a_mutating_call_says_how_sure_it_is_and_no_other_call_does() -> None:
 )
 def test_a_confidence_that_is_no_number_from_0_to_1_is_refused(confidence: Any) -> None:
     action = checked("restart_service", {"node": "web", "unit": "nginx.service"})
+    # No check of a call gives such a statement; one made by hand is refused all the same.
+    made = Meta(1.0, "a", "b", 9)
+    object.__setattr__(made, "action_confidence", confidence)
     with pytest.raises(ValueError, match="a confidence is a number from 0 to 1"):
-        Judged(
-            name="restart_service",
-            known=True,
-            offered=True,
-            call=action,
-            meta=Meta(confidence, "a", "b"),
-        )
+        Judged(name="restart_service", known=True, offered=True, call=action, meta=made)
     for edge in (0, 0.0, 1, 1.0):
-        said = Meta(edge, "a", "b")
+        said = Meta(edge, "a", "b", 9 * int(edge))
         Judged(name="restart_service", known=True, offered=True, call=action, meta=said)
 
 

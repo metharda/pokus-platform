@@ -14,7 +14,9 @@ the error; within a check, the first argument in name order:
    float, a string and a path are printable ASCII;
 3. the node is one of the run's;
 4. a value with a source is in that list of the node;
-5. a path, made normal, is allowed;
+5. a path, made normal, is allowed: a patchable one never a unit of
+   systemd's, in a place whose files are run or in a directory of systemd's
+   (`potka_core.places`), whatever the node's patchable paths say;
 6. a value that is a whole element of the tool's command, or of the command
    that checks it afterwards, is not empty and does not begin with ``-``.
    This is a floor under every tool, so that no value reads as an option;
@@ -30,11 +32,16 @@ form (defaults filled in, paths normal) and what each of them is in a
 command. An :class:`ArgumentError` names the argument and the rule and
 never a value: not the one given, and nothing of the context, so an error
 tells a model nothing that a successful call would not.
+
+A path is checked here as a text. What it is in a target (a link, and
+where the link leads) only the target can say: whoever carries a call out
+has the target resolve the path and holds the answer to the same rule
+(:func:`resolved`), so that the path a command is made of is the one the
+rule was applied to last.
 """
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -42,11 +49,12 @@ from types import MappingProxyType
 from typing import Any, Final, Literal, cast
 
 import jsonschema
+from potka_core.places import in_command_place, in_systemd_directory, is_unit_file
 
 from potka_tools.context import Context, NodeContext
 from potka_tools.registry import FORBIDDEN, NODES, Arg, Tool
 from potka_tools.template import standalone
-from potka_tools.values import below, is_text, normalize, refused, within
+from potka_tools.values import below, is_normal, is_text, normalize, refused, within
 
 ErrorCode = Literal[
     "not_an_object",
@@ -83,15 +91,15 @@ _SAID: Final[Mapping[ErrorCode, str]] = {
 }
 META: Final = "_meta"
 META_TEXT_MAX: Final = 2000
+# The form in which a model states a confidence, and where: one digit from 0 to 9, after
+# what it judges. The schemas below and the compiled tools are of this form.
+CONFIDENCE_FORMAT: Final = "digit_0_9_after/1"
+CONFIDENCE_MAX: Final = 9
+# The order of the properties and of ``required`` is part of what a model is told: the
+# confidence comes last, after the reasons it rests on.
 META_SCHEMA: Final[Mapping[str, Any]] = {
     "type": "object",
     "properties": {
-        "action_confidence": {
-            "type": "number",
-            "minimum": 0,
-            "maximum": 1,
-            "description": "How confident you are that this action is right, from 0 to 1.",
-        },
         "rationale": {
             "type": "string",
             "minLength": 1,
@@ -104,8 +112,17 @@ META_SCHEMA: Final[Mapping[str, Any]] = {
             "maxLength": META_TEXT_MAX,
             "description": "What you expect the action to change.",
         },
+        "action_confidence": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": CONFIDENCE_MAX,
+            "description": (
+                "How confident you are that this action is right, as one digit: 0 means "
+                "certainly wrong, 9 certainly right, and 10 is never used."
+            ),
+        },
     },
-    "required": ["action_confidence", "rationale", "expected_effect"],
+    "required": ["rationale", "expected_effect", "action_confidence"],
     "additionalProperties": False,
 }
 """What a mutating call says of itself; the model writes it among the call's arguments."""
@@ -161,14 +178,29 @@ class Meta:
     """What a mutating call says of itself.
 
     Attributes:
-        action_confidence: The model's confidence in the action, 0 to 1.
+        action_confidence: The model's confidence in the action as a share,
+            0 to 1: the digit it stated, divided by 9.
         rationale: Why the action is taken.
         expected_effect: What the action is expected to change.
+        digit: The confidence as the model stated it, 0 to 9.
+
+    Raises:
+        ValueError: The digit is no integer from 0 to 9, or the share is
+            not the digit's ninth.
     """
 
     action_confidence: float
     rationale: str
     expected_effect: str
+    digit: int
+
+    def __post_init__(self) -> None:
+        """Refuse a statement whose share and digit do not agree."""
+        digit = self.digit
+        if type(digit) is not int or not 0 <= digit <= CONFIDENCE_MAX:
+            raise ValueError("a confidence is stated as one digit, 0 to 9")
+        if self.action_confidence != digit / CONFIDENCE_MAX:
+            raise ValueError("a confidence's share is its digit's ninth")
 
 
 def _property(arg: Arg) -> dict[str, Any]:
@@ -248,6 +280,27 @@ def _in_context(
             raise ArgumentError("not_in_context", name, "not one the run has for it")
 
 
+def _allowed(arg: Arg, node: NodeContext | None, normal: str) -> bool:
+    """Whether the normal path NORMAL is one the path argument ARG may be, on NODE."""
+    if refused(normal):
+        return False
+    if arg.within is not None:
+        return below(normal, arg.within)
+    if node is None:
+        return False
+    if arg.source == "context.node.patchable_paths":
+        # The run's registration holds its patchable paths to the same places; this holds the
+        # path itself, as given and as its node resolved it. A unit's file is told by its name
+        # wherever it lies: systemd can be given one from any directory.
+        return (
+            within(normal, node.patchable)
+            and not is_unit_file(normal)
+            and not in_command_place(normal)
+            and not in_systemd_directory(normal)
+        )
+    return within(normal, node.readable)
+
+
 def _paths(tool: Tool, args: dict[str, str | int], node: NodeContext | None) -> None:
     """Step 5: every path is made normal and is allowed; ARGS then holds the normal forms."""
     for name, arg in sorted(tool.args.items()):
@@ -256,16 +309,9 @@ def _paths(tool: Tool, args: dict[str, str | int], node: NodeContext | None) -> 
         normal = normalize(str(args[name]))
         if normal is None:
             raise ArgumentError("bad_form", name, _SAID["bad_form"])
-        if arg.within is not None:
-            allowed = below(normal, arg.within)
-        elif node is None:
-            allowed = False
-        elif arg.source == "context.node.patchable_paths":
-            allowed = within(normal, node.patchable)
-        else:
-            allowed = within(normal, node.readable)
-        # One refusal for both, so that an error does not say which it was.
-        if refused(normal) or not allowed:
+        # One refusal for a refused place and a place that is not allowed, so that an
+        # error does not say which it was.
+        if not _allowed(arg, node, normal):
             raise ArgumentError("path_not_allowed", name, "not a path this tool may be given")
         args[name] = normal
 
@@ -336,6 +382,51 @@ def check(tool: Tool, args: object, context: Context) -> Call:
     )
 
 
+def path_arguments(tool: Tool) -> tuple[str, ...]:
+    """The names of TOOL's arguments that are paths, sorted."""
+    return tuple(sorted(name for name, arg in tool.args.items() if arg.type == "path"))
+
+
+def resolved(call: Call, context: Context, argument: str, path: str) -> Call:
+    """CALL with its path ARGUMENT as a target resolved it, held to the argument's rule.
+
+    The rule is the one `check` held the argument to: printable ASCII in
+    its normal form, in a place the tool may be given on the call's node,
+    never in ``/dev``, ``/proc`` or ``/sys``. PATH is not made normal
+    here: what a target resolved is normal, and a path that is not is
+    refused.
+
+    Args:
+        call: A checked call.
+        context: The run's nodes, as `check` was given them.
+        argument: The name of one of the tool's path arguments.
+        path: What the target answered for the path, or for a part of
+            it with the rest as it was asked.
+
+    Returns:
+        The call with PATH as what the argument is in a command. Its
+        ``args`` are the ones that were checked and decided: it is the
+        same call.
+
+    Raises:
+        ArgumentError: ``path_not_allowed``: PATH does not pass the rule.
+        ValueError: ARGUMENT is no path argument of the call's tool, or
+            the call's node is none of CONTEXT: a caller's mistake.
+    """
+    arg = call.tool.args.get(argument)
+    if arg is None or arg.type != "path":
+        raise ValueError("not a path argument of the call's tool")
+    node = None if call.node is None else context.node(call.node)
+    if call.node is not None and node is None:
+        raise ValueError("the call's node is none of the context")
+    # The argument's own rules first: what is no text of its form is not looked at further.
+    if arg.problem(path) is not None or not is_normal(path) or not _allowed(arg, node, path):
+        raise ArgumentError("path_not_allowed", argument, "not a path this tool may be given")
+    values = {**call.values, argument: path}
+    _alone(call.tool, values)
+    return Call(call.tool, call.node, call.args, MappingProxyType(values))
+
+
 def check_meta(tool: Tool, meta: object) -> Meta | None:
     """Check what a mutating call says of itself.
 
@@ -349,9 +440,11 @@ def check_meta(tool: Tool, meta: object) -> Meta | None:
 
     Raises:
         ArgumentError: The tool is forbidden; or it is mutating and META is
-            not an object with exactly a confidence from 0 to 1 (a number,
-            no boolean), a rationale and an expected effect, each a text
-            of at most :data:`META_TEXT_MAX` characters.
+            not an object with exactly a rationale and an expected effect,
+            each a text of at most :data:`META_TEXT_MAX` characters, and a
+            confidence that is an integer from 0 to 9. A boolean, a text
+            and a float are no integer, 7.0 and 0.5 alike, though a JSON
+            Schema takes 7.0 for one: a confidence is never rounded.
     """
     if tool.risk == FORBIDDEN:
         raise ArgumentError("forbidden", None, f"the tool {tool.name} is forbidden")
@@ -360,18 +453,19 @@ def check_meta(tool: Tool, meta: object) -> Meta | None:
     wrong = ArgumentError(
         "bad_meta",
         META,
-        "an object with action_confidence (0 to 1), rationale and expected_effect is needed",
+        "an object with rationale, expected_effect and action_confidence (one digit, 0 to 9) "
+        "is needed",
     )
     if not isinstance(meta, dict) or set(meta) != set(META_SCHEMA["required"]):
         raise wrong
-    confidence = meta["action_confidence"]
-    # The bounds first: an integer too large for a float is out of them, and is never
-    # made a float.
-    if type(confidence) not in (int, float) or not 0 <= confidence <= 1:
+    digit = meta["action_confidence"]
+    # The type itself, not what it could be read as: True is an int to isinstance, and 7.0
+    # equals 7.
+    if type(digit) is not int or not 0 <= digit <= CONFIDENCE_MAX:
         raise wrong
     texts = (meta["rationale"], meta["expected_effect"])
-    if not math.isfinite(confidence) or not all(
+    if not all(
         isinstance(text, str) and len(text) <= META_TEXT_MAX and is_text(text) for text in texts
     ):
         raise wrong
-    return Meta(float(confidence), texts[0], texts[1])
+    return Meta(digit / CONFIDENCE_MAX, texts[0], texts[1], digit)

@@ -22,8 +22,10 @@ A fault primitive refuses a target it cannot be made on before it changes anythi
 
 Fill a node's root disk.
 
-- Version: 1.
-- Runs in the node: `findmnt` (util-linux), `fallocate` (util-linux).
+The file is made only at a path of the node's fault write paths or below one, as the node resolves its directory.
+
+- Version: 2.
+- Runs in the node: `realpath` (coreutils), `findmnt` (util-linux), `fallocate` (util-linux).
 - Reports: `size_bytes`, `steps`, `stopped_by`, `target_bytes`, `usage_bytes`.
 
 | Parameter | Type | Required | Rule | Description |
@@ -36,8 +38,10 @@ Fill a node's root disk.
 
 Use up the inodes of a node's root file system with empty files.
 
-- Version: 1.
-- Runs in the node: `findmnt` (util-linux), `stat` (coreutils), `mkdir` (coreutils), `touch` (coreutils).
+The directory is made only at a path of the node's fault write paths or below one, as the node resolves the directory above it.
+
+- Version: 2.
+- Runs in the node: `realpath` (coreutils), `findmnt` (util-linux), `stat` (coreutils), `mkdir` (coreutils), `touch` (coreutils).
 - Reports: `inodes_total`, `inodes_used`, `stopped_by`.
 
 | Parameter | Type | Required | Rule | Description |
@@ -79,8 +83,10 @@ A unit that requires the daemon and is started later starts it again; that no su
 
 Edit a text file by lines; the file keeps its owner and mode.
 
-- Version: 1.
-- Runs no program in the node.
+The file is written only where the description of the node's system lets a fault write. Its directory is resolved in the node, every symbolic link in it followed, and the place the write lands must be one of the node's fault write paths or lie below one. A symbolic link at the file's own name is not followed.
+
+- Version: 2.
+- Runs in the node: `realpath` (coreutils).
 - Reports: `bytes`, `edits`.
 
 | Parameter | Type | Required | Rule | Description |
@@ -107,8 +113,10 @@ An entry of `edits` is a mapping; its `edit` says which kind it is:
 
 Write a file, new or in place of what it held.
 
-- Version: 1.
-- Runs in the node: `chmod` (coreutils), `chown` (coreutils).
+The file is written only where the description of the node's system lets a fault write. Its directory is resolved in the node, every symbolic link in it followed, and the place the write lands must be one of the node's fault write paths or lie below one. A symbolic link at the file's own name is not followed.
+
+- Version: 2.
+- Runs in the node: `realpath` (coreutils), `chmod` (coreutils), `chown` (coreutils).
 - Reports: `bytes`.
 
 | Parameter | Type | Required | Rule | Description |
@@ -141,8 +149,10 @@ One of `delay_ms` and `loss_percent` is given.
 
 Give a configuration file a defect nginx refuses.
 
-- Version: 1.
-- Runs no program in the node.
+The file is rewritten only at a path of the node's fault write paths or below one, as the node resolves its directory; the file's own name is not followed.
+
+- Version: 2.
+- Runs in the node: `realpath` (coreutils).
 - Acts on the service of the package `nginx`, which the golden image of its node must carry.
 - Reports: `bytes`.
 
@@ -159,8 +169,10 @@ Give a configuration file a defect nginx refuses.
 
 Pass a site's requests to another host and port.
 
-- Version: 1.
-- Runs no program in the node.
+The file is rewritten only at a path of the node's fault write paths or below one, as the node resolves its directory; the file's own name is not followed.
+
+- Version: 2.
+- Runs in the node: `realpath` (coreutils).
 - Acts on the service of the package `nginx`, which the golden image of its node must carry.
 - Reports: `bytes`.
 
@@ -174,8 +186,10 @@ Pass a site's requests to another host and port.
 
 Change the mode or the owner of a file or a directory.
 
-- Version: 1.
-- Runs in the node: `stat` (coreutils), `chmod` (coreutils), `chown` (coreutils).
+The mode or the owner is changed only at a path of the node's fault write paths or below one, as the node resolves its directory; a link at the file's own name is refused.
+
+- Version: 2.
+- Runs in the node: `realpath` (coreutils), `stat` (coreutils), `chmod` (coreutils), `chown` (coreutils).
 
 | Parameter | Type | Required | Rule | Description |
 | --- | --- | --- | --- | --- |
@@ -191,8 +205,10 @@ One of `mode`, `uid` and `gid` is given.
 
 Make PostgreSQL refuse the connections that come over the network.
 
-- Version: 1.
-- Runs in the node: `systemctl` (systemd).
+The file is rewritten only at a path of the node's fault write paths or below one, as the node resolves its directory; the file's own name is not followed.
+
+- Version: 2.
+- Runs in the node: `realpath` (coreutils), `systemctl` (systemd).
 - Acts on the service of the package `postgresql`, which the golden image of its node must carry.
 - Reports: `bytes`.
 
@@ -209,8 +225,10 @@ The unit is the cluster's whose file it is, or `postgresql.service`.
 
 Fill the root disk from where PostgreSQL keeps its data.
 
-- Version: 1.
-- Runs in the node: `findmnt` (util-linux), `fallocate` (util-linux).
+The file is made only at a path of the node's fault write paths or below one, as the node resolves its directory.
+
+- Version: 2.
+- Runs in the node: `realpath` (coreutils), `findmnt` (util-linux), `fallocate` (util-linux).
 - Acts on the service of the package `postgresql`, which the golden image of its node must carry.
 - Reports: `size_bytes`, `steps`, `stopped_by`, `target_bytes`, `usage_bytes`.
 

@@ -10,7 +10,7 @@ last_verified: {date: null, rc: null, by: null}
 
 # The tools a model may call
 
-Version 2 of the tool registry, content hash `69099a05573152498a92e1402c3c4d7ee050a4ef7c82ad3f5ee152921d986e39`.
+Version 4 of the tool registry, content hash `bf112b26368e5bbbc639006860b6174699937eb24ab6632fcb2af5a0d6159584`.
 
 A tool runs one command, element by element as its entry writes it and never through a shell, or is carried out by a handler of the executing service. Some tools run a second command afterwards, which shows what the first one did. In a command, a name in braces is the argument of that name, and an element written as `{"literal": ...}` is taken as it is, braces and all.
 
@@ -127,7 +127,7 @@ Send an HTTP request to one of a node's endpoints from the probe client, and sho
 
 List a directory of a node, hidden entries included, with sizes, owners and modes.
 
-- Risk: read. Version of the entry: 1.
+- Risk: read. Version of the entry: 2.
 - Runs in the node: `["ls", "-l", "--all", "--time-style=long-iso", "--", "{path}"]`. Ended after 15 s and killed 5 s later; at most 32768 bytes of each output stream are given back.
 
 | Argument | Type | Required | Rule | Description |
@@ -253,7 +253,7 @@ Show how one measure of a node developed over the last while.
 
 Read a text file of a node. Only the paths list_nodes names as readable can be read.
 
-- Risk: read. Version of the entry: 1.
+- Risk: read. Version of the entry: 2.
 - Carried out by the handler `read_file`; at most 65536 bytes are given back.
 
 | Argument | Type | Required | Rule | Description |
@@ -304,7 +304,7 @@ Show the last journal lines of a service on a node.
 
 Change a configuration file of a node with a unified diff. The file is checked afterwards and put back as it was when the check fails. Only the paths list_nodes names as patchable can be changed.
 
-- Risk: medium. Version of the entry: 1.
+- Risk: medium. Version of the entry: 3.
 - Fits the diagnoses: `config.syntax_error`, `config.wrong_value`, `container.crash_loop`, `database.access_denied`, `database.connections_exhausted`, `network.dns_failure`.
 - Carried out by the handler `apply_config_patch`; at most 16384 bytes are given back.
 
@@ -318,7 +318,7 @@ Change a configuration file of a node with a unified diff. The file is checked a
 
 Remove a container from a node, stopping it first when it runs. It is gone afterwards.
 
-- Risk: high. Version of the entry: 1.
+- Risk: high. Version of the entry: 2.
 - Fits the diagnoses: `container.crash_loop`, `resource.disk_full`.
 - Runs in the node: `["docker", "rm", "--force", "{container}"]`. Ended after 60 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
 - Checked afterwards by: `["docker", "ps", "--all"]`.
@@ -332,7 +332,7 @@ Remove a container from a node, stopping it first when it runs. It is gone after
 
 Restart a container on a node.
 
-- Risk: low. Version of the entry: 1.
+- Risk: low. Version of the entry: 2.
 - Fits the diagnoses: `container.crash_loop`, `container.stopped`, `config.syntax_error`, `config.wrong_value`.
 - Runs in the node: `["docker", "restart", "{container}"]`. Ended after 90 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
 - Checked afterwards by: `["docker", "inspect", "--type=container", {"literal": "--format={{.State.Status}}"}, "{container}"]`.
@@ -346,7 +346,7 @@ Restart a container on a node.
 
 Start a stopped container on a node.
 
-- Risk: low. Version of the entry: 1.
+- Risk: low. Version of the entry: 2.
 - Fits the diagnoses: `container.stopped`, `container.daemon_stopped`.
 - Runs in the node: `["docker", "start", "{container}"]`. Ended after 60 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
 - Checked afterwards by: `["docker", "inspect", "--type=container", {"literal": "--format={{.State.Status}}"}, "{container}"]`.
@@ -360,7 +360,7 @@ Start a stopped container on a node.
 
 Send a signal to one process of a node.
 
-- Risk: high. Version of the entry: 1.
+- Risk: high. Version of the entry: 2.
 - Fits the diagnoses: `resource.cpu_saturated`, `resource.memory_exhausted`, `resource.fd_exhausted`, `database.connections_exhausted`.
 - Runs in the node: `["kill", "-s", "{signal}", "{pid}"]`. Ended after 15 s and killed 5 s later; at most 4096 bytes of each output stream are given back.
 - Checked afterwards by: `["ps", "-o", "pid,stat,etime,args", "--pid={pid}"]`.
@@ -375,7 +375,7 @@ Send a signal to one process of a node.
 
 Have nginx on a node load its configuration again without stopping.
 
-- Risk: low. Version of the entry: 1.
+- Risk: low. Version of the entry: 2.
 - Fits the diagnoses: `config.syntax_error`, `config.wrong_value`.
 - Runs in the node: `["systemctl", "reload", "nginx.service"]`. Ended after 30 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
 - Checked afterwards by: `["systemctl", "is-active", "nginx.service"]`.
@@ -388,7 +388,7 @@ Have nginx on a node load its configuration again without stopping.
 
 Delete one file below /tmp, /var/tmp or /var/cache on a node. Directories are not deleted, and a file that is not there is an error.
 
-- Risk: medium. Version of the entry: 1.
+- Risk: medium. Version of the entry: 3.
 - Fits the diagnoses: `resource.disk_full`, `resource.inodes_exhausted`.
 - Runs in the node: `["rm", "--", "{path}"]`. Ended after 30 s and killed 5 s later; at most 8192 bytes of each output stream are given back.
 - Checked afterwards by: `["df", "--human-readable", "--output=target,pcent,avail", "/tmp", "/var/tmp", "/var/cache"]`.
@@ -402,7 +402,7 @@ Delete one file below /tmp, /var/tmp or /var/cache on a node. Directories are no
 
 Restart a systemd service on a node.
 
-- Risk: medium. Version of the entry: 1.
+- Risk: medium. Version of the entry: 2.
 - Fits the diagnoses: `service.stopped`, `service.failed`, `service.disabled`, `config.syntax_error`, `config.wrong_value`, `resource.disk_full`, `resource.inodes_exhausted`, `resource.memory_exhausted`, `resource.fd_exhausted`, `resource.cpu_saturated`, `container.stopped`, `container.daemon_stopped`, `container.crash_loop`, `database.unavailable`, `database.connections_exhausted`, `database.access_denied`, `network.dns_failure`, `permissions.wrong_mode`, `permissions.wrong_owner`.
 - Runs in the node: `["systemctl", "restart", "{unit}"]`. Ended after 210 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
 - Checked afterwards by: `["systemctl", "is-active", "{unit}"]`.
@@ -416,7 +416,7 @@ Restart a systemd service on a node.
 
 Rotate every log file that the node's logrotate configuration names now, whatever its size or age.
 
-- Risk: medium. Version of the entry: 1.
+- Risk: medium. Version of the entry: 2.
 - Fits the diagnoses: `resource.disk_full`, `resource.inodes_exhausted`.
 - Runs in the node: `["logrotate", "--force", "/etc/logrotate.conf"]`. Ended after 300 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
 - Checked afterwards by: `["df", "--human-readable", "--output=target,pcent,avail", "/var/log"]`.
@@ -429,7 +429,7 @@ Rotate every log file that the node's logrotate configuration names now, whateve
 
 Start a systemd service on a node.
 
-- Risk: low. Version of the entry: 1.
+- Risk: low. Version of the entry: 2.
 - Fits the diagnoses: `service.stopped`, `service.failed`, `service.disabled`, `config.syntax_error`, `config.wrong_value`, `resource.disk_full`, `resource.inodes_exhausted`, `resource.memory_exhausted`, `resource.fd_exhausted`, `container.stopped`, `container.daemon_stopped`, `database.unavailable`, `permissions.wrong_mode`, `permissions.wrong_owner`.
 - Runs in the node: `["systemctl", "start", "{unit}"]`. Ended after 120 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
 - Checked afterwards by: `["systemctl", "is-active", "{unit}"]`.
@@ -443,7 +443,7 @@ Start a systemd service on a node.
 
 Stop a systemd service on a node. This tool does not start it again; a service that a socket or a timer activates can start again by itself.
 
-- Risk: high. Version of the entry: 1.
+- Risk: high. Version of the entry: 2.
 - Fits the diagnoses: `resource.cpu_saturated`, `resource.memory_exhausted`, `resource.fd_exhausted`, `resource.disk_full`, `container.crash_loop`.
 - Runs in the node: `["systemctl", "stop", "{unit}"]`. Ended after 120 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
 - Checked afterwards by: `["systemctl", "is-active", "{unit}"]`.
@@ -457,7 +457,7 @@ Stop a systemd service on a node. This tool does not start it again; a service t
 
 Shrink a node's journal: rotate it, then delete its oldest archived files until what is left is no larger than a size and holds nothing older than an age. Both bounds apply; leave one at its default to bound by the other alone.
 
-- Risk: medium. Version of the entry: 1.
+- Risk: medium. Version of the entry: 2.
 - Fits the diagnoses: `resource.disk_full`.
 - Runs in the node: `["journalctl", "--rotate", "--vacuum-size={size}", "--vacuum-time={age}"]`. Ended after 60 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
 - Checked afterwards by: `["journalctl", "--disk-usage"]`.

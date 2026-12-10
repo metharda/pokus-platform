@@ -3,8 +3,10 @@
 * `model_tools`: the tools as a model is given them, each an OpenAI
   function tool with its name, its description and the JSON Schema of its
   arguments. A mutating tool's arguments gain a required ``_meta``, in
-  which the model says how confident it is, why it acts and what it
-  expects. A schema says nothing of a command, a handler, a source of a
+  which the model says why it acts, what it expects and how confident it
+  is. ``_meta`` comes after the tool's own arguments, in the properties
+  and in the required names, and the order is part of what a model is
+  given. A schema says nothing of a command, a handler, a source of a
   run's context or a root of a path, and no forbidden tool is among them.
 * `policy_tools` and `policy_registry`: what the policy engine is told. Of
   every tool, the forbidden ones too: its version, its risk, whether it is
@@ -50,11 +52,22 @@ FRONT_MATTER: Final = (
 )
 
 
-def _function(tool: Tool) -> dict[str, Any]:
+def function(tool: Tool) -> dict[str, Any]:
+    """TOOL as a model is given it: one OpenAI function tool.
+
+    The keys are in the order a model is sent them. A mutating tool's
+    ``_meta`` is the last of its properties and the last of its required
+    names.
+
+    Raises:
+        ValueError: TOOL is a forbidden one: a model is never given it.
+    """
+    if tool.risk == FORBIDDEN:
+        raise ValueError(f"not a tool a model may be given: {tool.name!r}")
     parameters = argument_schema(tool)
     if tool.mutating:
         parameters["properties"][META] = copy.deepcopy(dict(META_SCHEMA))
-        parameters["required"] = [META, *parameters["required"]]
+        parameters["required"] = [*parameters["required"], META]
     return {
         "type": "function",
         "function": {
@@ -74,7 +87,8 @@ def model_tools(registry: Registry, names: Collection[str] | None = None) -> lis
 
     Returns:
         One OpenAI function tool for each, by name. The schema of a
-        mutating tool's arguments has a required ``_meta``.
+        mutating tool's arguments has a required ``_meta``, after the
+        tool's own arguments.
 
     Raises:
         ValueError: A name is no tool of the registry, or a forbidden one:
@@ -86,7 +100,7 @@ def model_tools(registry: Registry, names: Collection[str] | None = None) -> lis
         if other:
             raise ValueError(f"not a tool a model may be given: {other[0]!r}")
         given = {name: tool for name, tool in given.items() if name in names}
-    return [_function(tool) for tool in given.values()]
+    return [function(tool) for tool in given.values()]
 
 
 def policy_tools(registry: Registry) -> dict[str, dict[str, Any]]:

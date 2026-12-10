@@ -699,6 +699,33 @@ def test_a_checkout_given_is_the_top_of_a_working_tree(
 
 
 @pytest.mark.parametrize("check", sorted(ELSEWHERE))
+def test_a_refusal_of_git_s_in_two_lines_is_quoted_on_one(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    check: str,
+) -> None:
+    # Where its search stops at a mount point, git refuses a directory in no repository in
+    # two lines; the check's answer is still one line, with the words of both.
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(ELSEWHERE[check], "run", recorder(calls))
+    first = "fatal: not a git repository (or any parent up to mount point /)"
+    second = "Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set)."
+
+    def refuse(root: Path, args: list[str]) -> subprocess.CompletedProcess[bytes]:
+        stderr = f"{first}\n{second}\n".encode()
+        return subprocess.CompletedProcess(["git", "-C", str(root), *args], 128, b"", stderr)
+
+    monkeypatch.setattr("potka_ci.repo._run", refuse)
+    assert cli.main([check, "--root", str(tmp_path)]) == 1
+    assert capsys.readouterr().out.splitlines() == [
+        f"--root: {tmp_path} is not the top of a git working tree"
+        f" (git rev-parse --show-toplevel: {first} {second})"
+    ]
+    assert calls == []
+
+
+@pytest.mark.parametrize("check", sorted(ELSEWHERE))
 def test_a_checkout_given_is_not_this_repository(
     repo: Repo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], check: str
 ) -> None:

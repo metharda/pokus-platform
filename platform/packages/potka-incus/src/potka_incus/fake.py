@@ -11,10 +11,18 @@ A test sets the lab up (:meth:`FakeIncus.profile`, :meth:`FakeIncus.image`),
 takes a client that is confined to some projects as a restricted
 certificate is (:meth:`FakeIncus.client`), and scripts what is inside an
 instance (:attr:`FakeInstance.inside`). Within a block it can have the next
-request refused, the next operation fail or the next request get no answer
-(:meth:`FakeIncus.refusing`, :meth:`FakeIncus.failing`,
-:meth:`FakeIncus.losing`); a block in which that did not happen fails the
-test. Every request is kept (:attr:`FakeIncus.asked`).
+request refused, the next operation fail, the next request get no answer
+or the next operation outlive the wait for it (:meth:`FakeIncus.refusing`,
+:meth:`FakeIncus.failing`, :meth:`FakeIncus.losing`,
+:meth:`FakeIncus.outliving`); a block in which that did not happen fails
+the test. Every request is kept (:attr:`FakeIncus.asked`).
+
+The content of a file and of a command's output record is handed out in
+pieces, and what a client took of each is counted
+(:attr:`FakeInstance.taken`), so a test can show that a client which
+reads with a cap took no more. Such an answer states its length unless
+the test says otherwise (:attr:`FakeIncus.sized`). Whether the real Incus
+states one is not known here.
 
 An image's record can be rewritten by a client of the project in Incus;
 here a test rewrites it directly (:class:`Image`). As in Incus, an image's
@@ -60,6 +68,8 @@ CHANGES = {"start": "Starting instance", "stop": "Stopping instance"}
 STATUSES = {"ENOENT": 404}
 # The exit statuses with which Incus fails a command's operation, and its texts for them.
 NOT_RUN = {126: "Command not executable", 127: "Command not found"}
+# The bytes of one piece in which a file's or a record's content is handed out.
+PIECE = 65536
 INSTANCE = r"/1\.0/instances/(?P<name>[^/]+)"
 ROUTES = [
     (method, re.compile(pattern), handler)
@@ -126,6 +136,9 @@ class FakeInstance:
         logs: The recorded output of its commands, by file name.
         measured: Whether its state says how much of its root disk is in
             use; a test turns it off for a pool that cannot say.
+        taken: The bytes clients took of each output record and of each
+            file, by the record's file name or the file's path, summed
+            over the requests for it.
     """
 
     name: str
@@ -138,6 +151,7 @@ class FakeInstance:
     running: bool = False
     logs: dict[str, bytes] = field(default_factory=dict)
     measured: bool = True
+    taken: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -155,6 +169,19 @@ class Asked:
     path: str
     project: str | None
     body: Any
+
+
+class _Pieces(httpx.SyncByteStream):
+    """A content that is handed out piece by piece, each counted as it is taken."""
+
+    def __init__(self, content: bytes, took: Callable[[int], None]) -> None:
+        self._content, self._took = content, took
+
+    def __iter__(self) -> Iterator[bytes]:
+        for start in range(0, len(self._content), PIECE):
+            piece = self._content[start : start + PIECE]
+            self._took(len(piece))
+            yield piece
 
 
 class _Failure(Exception):
@@ -202,6 +229,8 @@ class FakeIncus:
         Inside(driver=driver)  # refuses a driver the stand-in does not know
         self.projects = tuple(projects)
         self.driver = driver
+        # Whether the answer with a file's or a record's content states its length.
+        self.sized = True
         self.profiles: dict[tuple[str, str], Profile] = {}
         self.images: dict[str, Image] = {}
         self.instances: dict[tuple[str, str], FakeInstance] = {}
@@ -210,6 +239,7 @@ class FakeIncus:
         self._refusals: list[dict[str, Any]] = []
         self._failures: list[dict[str, Any]] = []
         self._lost: list[dict[str, Any]] = []
+        self._outlived: list[dict[str, Any]] = []
         self._serial = itertools.count(1)
 
     def profile(
@@ -288,6 +318,17 @@ class FakeIncus:
         """
         return self._once(self._lost, "lost no request", exception=exception)
 
+    def outliving(self) -> AbstractContextManager[None]:
+        """Within the block, let the next operation not have ended when the wait for it does.
+
+        Its work is done all the same, as Incus goes on with an operation
+        that is no longer waited for: a command runs, and its output
+        records are made and stay. An operation that fails by itself is
+        none of these. The block fails the test when no operation was
+        started in it that outlived its wait.
+        """
+        return self._once(self._outlived, "let no operation outlive its wait")
+
     def created(self) -> list[Any]:
         """The body of every request to create an instance, the refused ones too."""
         return [a.body for a in self.asked if (a.method, a.path) == ("POST", "/1.0/instances")]
@@ -362,6 +403,10 @@ class FakeIncus:
                 raise _Failure(self._failures.pop(0)["text"])
             done = apply(identifier) or {}
             ended = {"status": "Success", "status_code": 200, "err": "", "metadata": done}
+            if self._outlived:
+                # Done, and not yet said to be: the wait for it ends before it does.
+                self._outlived.pop(0)
+                ended = {"status": "Running", "status_code": 103, "err": "", "metadata": {}}
         except _Failure as failure:
             left = failure.metadata
             ended = {"status": "Failure", "status_code": 400, "err": failure.text, "metadata": left}
@@ -571,10 +616,22 @@ class FakeIncus:
 
         return self._operation(instance.project, "Executing command", apply)
 
+    def _content(
+        self, instance: FakeInstance, key: str, content: bytes, headers: dict[str, str]
+    ) -> httpx.Response:
+        """An answer that hands CONTENT out in pieces and counts under KEY what is taken."""
+        instance.taken.setdefault(key, 0)
+
+        def took(length: int) -> None:
+            instance.taken[key] += length
+
+        stated = {"Content-Length": str(len(content))} if self.sized else {}
+        return httpx.Response(200, stream=_Pieces(content, took), headers={**headers, **stated})
+
     def _log(self, instance: FakeInstance, request: httpx.Request, file: str) -> httpx.Response:
         if file not in instance.logs:
             return _error(404, "Log file not found")
-        return httpx.Response(200, content=instance.logs[file])
+        return self._content(instance, file, instance.logs[file], {})
 
     def _drop_log(
         self, instance: FakeInstance, request: httpx.Request, file: str
@@ -623,7 +680,7 @@ class FakeIncus:
                 )
         except Problem as problem:
             return self._problem(problem)
-        return httpx.Response(200, content=node.content, headers=headers)
+        return self._content(instance, real, node.content, headers)
 
     def _write(self, instance: FakeInstance, request: httpx.Request, **_: Any) -> httpx.Response:
         headers = request.headers

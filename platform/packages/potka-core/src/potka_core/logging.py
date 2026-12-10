@@ -25,6 +25,12 @@ What the formatter cannot see is the caller's: a message it formats itself
 (an f-string, ``str(exc)``). ruff's logging rules refuse a formatted string
 as the message of the loggers ruff recognises (the ``logging`` module and
 objects named like ``log`` or ``logger``).
+
+The HTTP clients' loggers (``httpx``, ``httpcore``) write nothing below
+WARNING, whatever the level: httpcore formats its debug messages itself,
+before the formatter sees them, with the host, the port and an
+exception's message, and httpx writes a line for every request. No
+service asked for those lines.
 """
 
 from __future__ import annotations
@@ -356,12 +362,18 @@ def _log_warning(
     )
 
 
+QUIET: Final = ("httpx", "httpcore")
+"""The loggers that write nothing below WARNING, whatever the level."""
+
+
 def setup_logging(service: str, level: int = logging.INFO) -> None:
     """Send every log record of the process to standard output as JSON lines.
 
     The root logger's handlers are replaced by one JSON handler; an uncaught
     exception (in the main thread or another thread), an exception Python
-    ignores and a warning are logged through it, without their text.
+    ignores and a warning are logged through it, without their text. The
+    loggers of `QUIET` write from WARNING on, or from `level` when it is
+    higher.
 
     Args:
         service: The service's name in the manifest.
@@ -372,6 +384,8 @@ def setup_logging(service: str, level: int = logging.INFO) -> None:
     root = logging.getLogger()
     root.handlers[:] = [handler]
     root.setLevel(level)
+    for name in QUIET:
+        logging.getLogger(name).setLevel(max(level, logging.WARNING))
     sys.excepthook = _log_uncaught
     threading.excepthook = _log_uncaught_in_thread
     sys.unraisablehook = _log_unraisable

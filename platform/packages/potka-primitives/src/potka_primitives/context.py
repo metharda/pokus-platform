@@ -5,9 +5,15 @@ of them. Everything goes through the Incus client: a command as a list of
 arguments, the file calls, an instance's record and state. Nothing here
 creates, starts, stops or deletes an instance.
 
-Every command runs with the same environment, set here: the command path
-(`PATH`) and the locale ``C``, so that neither a profile's settings nor a
-target's locale decides which program runs or how its errors read.
+Every command runs with the same environment, the client's own
+(`potka_incus.environment`): the command path (`PATH`) and the locale
+``C``, so that neither a profile's settings nor a target's locale decides
+which program runs or how its errors read.
+
+A node knows the paths a fault may write on it: the files, and the
+directories with everything below them, that the description of the run's
+system declares for it. Who makes a `Targets` hands them over by alias; a
+node for which none is given has none, and no fault writes a file there.
 
 No error of the client leaves a `Node`. The client's messages name the
 instance and the path asked for; here each becomes an error of the library
@@ -22,16 +28,23 @@ from dataclasses import dataclass
 from typing import Final, Literal
 
 from potka_incus import client as incus
+from potka_incus.environment import ENVIRONMENT as ENVIRONMENT
+from potka_incus.environment import PATH as PATH
 
 from potka_primitives.errors import Refusal, TargetFailure, UnknownNode
 
-# The directories a command's program is looked for in, in order: Incus's own default.
-PATH: Final = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin")
-ENVIRONMENT: Final[Mapping[str, str]] = {"PATH": ":".join(PATH), "LC_ALL": "C"}
 # The seconds a command may take unless its caller says otherwise.
 WAIT: Final = 60
 # The statuses with which Incus ends a program that is not there or cannot be run.
 NOT_RUN: Final = (126, 127)
+# How GNU ``realpath`` ends the one line in which it says, with status 1, that a path
+# cannot be resolved: it, or a part of it, is not there, is no directory where one must
+# be, or leads in a circle.
+CANNOT_RESOLVE: Final = (
+    b": No such file or directory\n",
+    b": Not a directory\n",
+    b": Too many levels of symbolic links\n",
+)
 
 Kind = Literal["file", "directory", "symlink"]
 _FAILURES: Final[tuple[tuple[type[incus.IncusError], str], ...]] = (
@@ -96,20 +109,50 @@ class Ran:
         return words.encode() in self.stderr
 
 
+def _is_declared(path: str) -> bool:
+    """Whether PATH is absolute, of printable characters, in its normal form, and not ``/``."""
+    return (
+        path.startswith("/")
+        and not path.startswith("//")
+        and path != "/"
+        and path.isprintable()
+        and posixpath.normpath(path) == path
+    )
+
+
 class Node:
     """One node of a run, under its alias."""
 
-    def __init__(self, client: incus.Incus, alias: str, instance: str) -> None:
-        """Keep the client, the alias and the instance's name; nothing is asked yet."""
+    def __init__(
+        self, client: incus.Incus, alias: str, instance: str, writable: Sequence[str] = ()
+    ) -> None:
+        """Keep the client, the alias, the instance's name and the paths; nothing is asked yet.
+
+        Raises:
+            ValueError: WRITABLE is a text, not a sequence of paths, or one
+                of its paths is not absolute and in its normal form (``/``
+                itself is none).
+        """
+        # A text is no sequence of paths, not even the empty one.
+        if isinstance(writable, str) or not all(
+            isinstance(path, str) and _is_declared(path) for path in writable
+        ):
+            raise ValueError("a declared path is absolute, in its normal form, and not / itself")
         self._client = client
         self._alias = alias
         self._instance = instance
+        self._writable = tuple(writable)
         self._programs: frozenset[str] | None = None
 
     @property
     def alias(self) -> str:
         """The node's alias, the only name of it the library gives out."""
         return self._alias
+
+    @property
+    def writable(self) -> tuple[str, ...]:
+        """The files, and the directories with everything below them, a fault may write."""
+        return self._writable
 
     def _present(self) -> None:
         """Make sure the instance itself is there.
@@ -193,6 +236,30 @@ class Node:
                 "tool_missing", alias=self._alias, program=program, status=ended.exit_code
             )
         return Ran(program, ended.exit_code, ended.stdout, ended.stderr)
+
+    def resolved(self, path: str) -> str:
+        """PATH as the node resolves it: every symbolic link in it followed, the last too.
+
+        One command, ``realpath -e -- PATH``; all of the path must be there.
+
+        Raises:
+            Refusal: ``file_not_found``: the path, or a part of it, is not
+                there, is no directory where one must be, or leads in a
+                circle. ``command_failed`` or ``unexpected_output``: the
+                program ended otherwise, or printed what is no single
+                absolute path. ``tool_missing``.
+            TargetFailure: Incus did not run it or did not say how it ended.
+        """
+        ran = self.run(["realpath", "-e", "--", path])
+        if ran.exit_code == 1 and not ran.stdout and ran.stderr.endswith(CANNOT_RESOLVE):
+            raise Refusal("file_not_found", alias=self._alias)
+        answer = ran.expect(0).text()
+        if not answer.startswith("/") or answer.count("\n") != 1 or answer[-1] != "\n":
+            raise Refusal("unexpected_output", program="realpath", status=0)
+        place = answer[:-1]
+        if posixpath.normpath(place) != place or place.startswith("//"):
+            raise Refusal("unexpected_output", program="realpath", status=0)
+        return place
 
     def read(self, path: str) -> incus.File:
         """A regular file's content, owner, group and mode.
@@ -361,18 +428,41 @@ class Targets:
     """A run's nodes, by alias."""
 
     def __init__(
-        self, client: incus.Incus, nodes: Mapping[str, str], probe_client: str | None = None
+        self,
+        client: incus.Incus,
+        nodes: Mapping[str, str],
+        probe_client: str | None = None,
+        *,
+        writable: Mapping[str, Sequence[str]] | None = None,
     ) -> None:
-        """Take the client and the instance's name of each alias.
+        """Take the client, the instance's name of each alias and what a fault may write.
 
         Args:
             client: The Incus client of the run's project.
             nodes: The instance's name of each node, by the node's alias.
             probe_client: The name of the run's probe client instance, if
                 the caller needs it.
+            writable: By a node's alias, the files and the directories
+                with everything below them that a fault may write there,
+                as the description of the system declares them. A node
+                without an entry has none, and so has every node when
+                nothing is given.
+
+        Raises:
+            UnknownNode: WRITABLE names an alias that is no node.
+            ValueError: A node's entry of WRITABLE is a text, not a
+                sequence of paths, or holds a path that is not absolute
+                and in its normal form (``/`` itself is none).
         """
+        declared = dict(writable or {})
+        for alias in declared:
+            if alias not in nodes:
+                raise UnknownNode(alias)
         self._client = client
-        self._nodes = {alias: Node(client, alias, name) for alias, name in nodes.items()}
+        self._nodes = {
+            alias: Node(client, alias, name, declared.get(alias, ()))
+            for alias, name in nodes.items()
+        }
         self._probe_client = (
             None if probe_client is None else Node(client, "probe-client", probe_client)
         )

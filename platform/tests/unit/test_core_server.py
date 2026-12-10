@@ -1,4 +1,4 @@
-"""The gate before every route, and the health app."""
+"""The gate before every route, a service's own start and stop, and the health app."""
 
 from __future__ import annotations
 
@@ -10,7 +10,8 @@ import signal
 import socket
 import threading
 import time
-from collections.abc import Iterator, MutableMapping
+from collections.abc import AsyncIterator, Iterator, MutableMapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -306,3 +307,139 @@ def test_an_unsupported_architecture_stops_the_service_before_its_sockets(
         assert serve("gw", lambda sock: health_app(None)) == 1
     assert "unsupported architecture 's390x'" in caplog.text
     assert "LISTEN_PID" in os.environ
+
+
+# A service's own start and stop.
+
+
+def own(kept: list[str], fails: str | None = None) -> server.Lifespan:
+    """A service's own start and stop, each kept in KEPT; the one named FAILS raises."""
+
+    @asynccontextmanager
+    async def life() -> AsyncIterator[None]:
+        kept.append("start")
+        if fails == "start":
+            raise RuntimeError(TRUTH)
+        yield
+        kept.append("stop")
+        if fails == "stop":
+            raise RuntimeError(TRUTH)
+
+    return life
+
+
+def lived(gate: Gate, kept: list[str]) -> None:
+    """Take GATE through a server's start and stop, keeping in KEPT what each was told."""
+    steps = [{"type": "lifespan.startup"}, {"type": "lifespan.shutdown"}]
+
+    async def receive() -> dict[str, Any]:
+        kept.append(f"asked for {steps[0]['type']}")
+        return steps.pop(0)
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        kept.append(str(message["type"]))
+
+    asyncio.run(gate({"type": "lifespan"}, receive, send))
+
+
+def test_a_service_s_own_start_and_stop_run_around_its_serving() -> None:
+    kept: list[str] = []
+    gate = Gate({}, {}, own(kept))
+    lived(gate, kept)
+    # The server is told of the start after it was made, and of the stop after it was made.
+    assert kept == [
+        "asked for lifespan.startup",
+        "start",
+        "lifespan.startup.complete",
+        "asked for lifespan.shutdown",
+        "stop",
+        "lifespan.shutdown.complete",
+    ]
+    assert gate.failed is False
+    without: list[str] = []
+    plain = Gate({}, {})
+    lived(plain, without)
+    assert without == [
+        "asked for lifespan.startup",
+        "lifespan.startup.complete",
+        "asked for lifespan.shutdown",
+        "lifespan.shutdown.complete",
+    ]
+    assert plain.failed is False
+
+
+def test_a_service_without_a_start_of_its_own_has_nothing_caught_for_it(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    gate = Gate({}, {})
+
+    async def receive() -> dict[str, Any]:
+        return {"type": "lifespan.startup"}
+
+    async def send(message: MutableMapping[str, Any]) -> None:
+        raise RuntimeError(TRUTH)
+
+    # What the server's own channel raises is the server's, as before there was such a start.
+    with caplog.at_level(logging.ERROR), pytest.raises(RuntimeError):
+        asyncio.run(gate({"type": "lifespan"}, receive, send))
+    assert gate.failed is False and caplog.records == []
+
+
+@pytest.mark.parametrize(
+    ("fails", "told"),
+    [
+        ("start", ["start", "lifespan.startup.failed"]),
+        ("stop", ["start", "lifespan.startup.complete", "stop", "lifespan.shutdown.failed"]),
+    ],
+)
+def test_a_start_or_a_stop_of_a_service_s_own_that_fails_is_told_to_the_server_and_kept(
+    caplog: pytest.LogCaptureFixture, fails: str, told: list[str]
+) -> None:
+    kept: list[str] = []
+    gate = Gate({}, {}, own(kept, fails))
+    with caplog.at_level(logging.ERROR):
+        lived(gate, kept)
+    assert [step for step in kept if not step.startswith("asked")] == told
+    assert gate.failed is True
+    (record,) = caplog.records
+    line = json.loads(JSONFormatter("exec").format(record))
+    assert line["message"] == "the service's own start or stop failed"
+    assert line["exception"].endswith("RuntimeError (message not written)")
+    assert TRUTH not in json.dumps(line)
+
+
+@pytest.mark.parametrize(("fails", "status"), [(None, 0), ("start", 3), ("stop", 1)])
+def test_a_served_service_whose_own_start_or_stop_failed_ends_with_another_status_than_0(
+    svc_only: socket.socket,
+    sigterm: None,
+    caplog: pytest.LogCaptureFixture,
+    fails: str | None,
+    status: int,
+) -> None:
+    kept: list[str] = []
+    inner = own(kept, fails)
+
+    @asynccontextmanager
+    async def stopped_once_started() -> AsyncIterator[None]:
+        async with inner():
+            # The server's own handler is there by now: it stops as for systemd's SIGTERM.
+            os.kill(os.getpid(), signal.SIGTERM)
+            yield
+
+    began = time.monotonic()
+    with caplog.at_level(logging.INFO, logger="potka.server"):
+        if fails == "start":
+            # uvicorn ends the process itself when the start it was told of failed.
+            with pytest.raises(SystemExit) as ended:
+                serve("orch", lambda sock: health_app(None), stopped_once_started)
+            assert ended.value.code == status
+        else:
+            assert serve("orch", lambda sock: health_app(None), stopped_once_started) == status
+    assert time.monotonic() - began < WATCHDOG / 2
+    assert kept == (["start"] if fails == "start" else ["start", "stop"])
+    last = {None: "orch stopped", "stop": "orch stopped: its own stop failed"}.get(
+        fails, "the service's own start or stop failed"
+    )
+    assert [r.getMessage() for r in caplog.records if r.name == "potka.server"][-1] == last
+    # As the service writes its lines, none holds the error's message.
+    assert TRUTH not in "".join(JSONFormatter("orch").format(r) for r in caplog.records)

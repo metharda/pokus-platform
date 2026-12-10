@@ -169,6 +169,61 @@ test_rule_low_risk_unsure_autonomous if {
 	decide(asked) == whole("deny", "low_risk_unsure_autonomous", "low_risk_below_thresholds")
 }
 
+# The shares of the ten digits a confidence is stated in, as the executor writes them:
+# the digit divided by nine, as the nearest float. A threshold is one of them.
+shares := [
+	0.0,
+	0.1111111111111111,
+	0.2222222222222222,
+	0.3333333333333333,
+	0.4444444444444444,
+	0.5555555555555556,
+	0.6666666666666666,
+	0.7777777777777778,
+	0.8888888888888888,
+	1.0,
+]
+
+stated(action, diagnosis, least_action, least_diagnosis) := patched({
+	"meta": {"action_confidence": shares[action]},
+	"diagnosis": {"present": true, "label": "service.stopped", "confidence": shares[diagnosis]},
+	"thresholds": {
+		"min_action_confidence": shares[least_action],
+		"min_diagnosis_confidence": shares[least_diagnosis],
+	},
+})
+
+test_a_digit_passes_the_threshold_of_its_own_share if {
+	count(shares) == 10
+	every digit in numbers.range(0, 9) {
+		asked := stated(digit, digit, digit, digit)
+		decide(asked) == whole("allow", "low_risk_confident", "low_risk_confident")
+	}
+}
+
+test_a_digit_does_not_pass_the_threshold_of_the_next_share if {
+	every digit in numbers.range(0, 8) {
+		unsure_of_the_action := stated(digit, 9, digit + 1, 0)
+		decide(unsure_of_the_action) == whole("deny", "low_risk_unsure_autonomous", "low_risk_below_thresholds")
+		unsure_of_the_diagnosis := stated(9, digit, 0, digit + 1)
+		decide(unsure_of_the_diagnosis) == whole("deny", "low_risk_unsure_autonomous", "low_risk_below_thresholds")
+	}
+}
+
+# A confidence is compared only as a share. The first rule asks it of every tool that this
+# bundle says changes something; a tool of which its data says neither is still held to it.
+test_a_confidence_out_of_bounds_is_never_confident if {
+	odd := {"odd": {"version": 1, "risk": "low", "mutating": "yes", "applicable_categories": ["service.stopped"]}}
+	tool := {"name": "odd", "known": true, "offered": true, "version": 1}
+	sure := action.decision with input as patched({"tool": tool}) with data.tools as odd
+	sure == whole("allow", "low_risk_confident", "low_risk_confident")
+	every confidence in [7, 1.5, -0.1] {
+		asked := patched({"tool": tool, "meta": {"action_confidence": confidence}})
+		found := action.decision with input as asked with data.tools as odd
+		found == whole("deny", "low_risk_unsure_autonomous", "low_risk_below_thresholds")
+	}
+}
+
 test_rule_input_not_understood if {
 	# An input that leaves a fact out.
 	decide(lacking(["/counters"])) == whole("deny", "input_not_understood", "input_not_understood")

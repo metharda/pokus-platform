@@ -17,6 +17,14 @@ is the directory ``blueprints/<derived name>/overlay/``
 (`potka_core.catalog.overlay`). A component's settings file can be read
 and patched; whatever can be patched can be read, and no patchable path
 lies inside another, so every file has one entry and one validator.
+
+A patchable path says what a patch may write there. Its format is
+``nginx``, with the names of the directives a patch may write, or
+``plain``: the description's own statement that no program runs anything a
+patch can write there, as holds for a component's settings file. A
+validator runs as the user and the group the entry names, never as root.
+A node also lists the paths a fault may write (``file.write`` and
+``file.mutate``); a fault writes nowhere else.
 """
 
 from __future__ import annotations
@@ -28,17 +36,32 @@ from pydantic import AfterValidator, Field, model_validator
 from potka_core.catalog.base import Count, Model, Name, Text, plain
 from potka_core.catalog.parameters import Scalar
 from potka_core.catalog.steps import Probe
+from potka_core.directives import NAME
 from potka_core.shells import is_shell
 
 
-def _path(value: str) -> str:
+def is_path(value: str) -> bool:
+    """Whether VALUE is an absolute path in its normal form.
+
+    Args:
+        value: A text.
+
+    Returns:
+        True for a path of printable characters that begins with a slash
+        and has no ``.``, ``..``, doubled or trailing slash; ``/`` itself
+        is none.
+    """
     parts = value.split("/")
-    if (
-        len(parts) < 2
-        or parts[0] != ""
-        or any(part in ("", ".", "..") for part in parts[1:])
-        or not value.isprintable()
-    ):
+    return (
+        len(parts) >= 2
+        and parts[0] == ""
+        and not any(part in ("", ".", "..") for part in parts[1:])
+        and value.isprintable()
+    )
+
+
+def _path(value: str) -> str:
+    if not is_path(value):
         raise ValueError("not an absolute path in its normal form")
     return value
 
@@ -52,6 +75,10 @@ Unit = Annotated[str, Field(pattern=r"^[a-z0-9@._-]+\.service$", max_length=255)
 """A systemd service unit."""
 Setting = Annotated[str, Field(pattern=r"^[A-Za-z_][A-Za-z0-9_.-]*$", max_length=63)]
 """The name of a setting in a component's settings file."""
+Directive = Annotated[str, Field(pattern=f"^{NAME.pattern}$")]
+"""The name of a directive of nginx's configuration, as a file writes it."""
+Runner = Annotated[int, Field(ge=1, le=2**31 - 1)]
+"""The number of a user or a group that a validator runs as: never 0, which is root."""
 
 
 def within(path: str, roots: tuple[str, ...]) -> bool:
@@ -112,12 +139,32 @@ class Component(Model):
 
 
 class Patchable(Model):
-    """A path a tool may patch, and the command that checks the result."""
+    """A path a tool may patch, what a patch may write there, and the command that checks it."""
 
     path: AbsolutePath
     """A file, or a directory for every file below it."""
+    format: Literal["nginx", "plain"]
+    """What the files are: nginx's configuration, or files of which nothing is run."""
+    directives: tuple[Directive, ...] | None
+    """The directives a patch may write in nginx's configuration; null for a plain path."""
     validator: Annotated[tuple[Text, ...], Field(min_length=1), AfterValidator(_no_shell)] | None
     """The command and its arguments, run after a patch; null for no check. Never a shell's."""
+    validator_uid: Runner | None
+    """The user the validator runs as, never root; null without a validator."""
+    validator_gid: Runner | None
+    """The group the validator runs as, never root; null without a validator."""
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Patchable:
+        if (self.directives is None) != (self.format != "nginx"):
+            raise ValueError("an nginx path has its directives, and a plain path has none")
+        _twice("directive", self.directives or ())
+        runners = (self.validator_uid, self.validator_gid)
+        if any((runner is None) != (self.validator is None) for runner in runners):
+            raise ValueError(
+                "a validator has its user and its group, and a path without one has neither"
+            )
+        return self
 
 
 class Endpoint(Model):
@@ -156,6 +203,8 @@ class Node(Model):
     """The files, and the directories with everything below them, a tool may read."""
     patchable_paths: tuple[Patchable, ...]
     """The paths a tool may patch, all of them readable."""
+    fault_write_paths: tuple[AbsolutePath, ...]
+    """The files, and the directories with everything below them, a fault may write."""
     endpoints: tuple[Endpoint, ...]
     """The endpoints probes reach."""
 
@@ -165,6 +214,7 @@ class Node(Model):
         _twice("component", tuple(component.name for component in self.components))
         _twice("endpoint", tuple(endpoint.name for endpoint in self.endpoints))
         _twice("allowed read path", self.allowed_read_paths)
+        _twice("fault write path", self.fault_write_paths)
         patchable = tuple(entry.path for entry in self.patchable_paths)
         _twice("patchable path", patchable)
         hidden = sorted(path for path in patchable if not within(path, self.allowed_read_paths))

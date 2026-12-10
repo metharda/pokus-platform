@@ -13,7 +13,7 @@ from potka_executor import bundle
 from potka_primitives import reference
 
 from potka_ci import __main__ as cli
-from potka_ci import generated
+from potka_ci import generated, policy_page
 from potka_ci.outcome import Outcome
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -30,6 +30,7 @@ POLICY_REGISTRY = "platform/policy/registry/data.json"
 TOOLS_PAGE = "platform/docs/tools.md"
 COMPILED = [MODEL_TOOLS, POLICY_TOOLS, POLICY_REGISTRY, TOOLS_PAGE]
 PRIMITIVES_PAGE = "platform/docs/primitives.md"
+POLICY_PAGE = "platform/docs/policy.md"
 BUNDLE_HASH = "platform/policy/potka/bundle/data.json"
 TABLE = "platform/infra-data/golden-images.json"
 NO_CHECKOUT = "no pokus-infrastructure checkout (INFRA=<path>)"
@@ -43,6 +44,9 @@ def written(root: Path) -> Path:
         f"wrote {REGISTRY}",
     ]
     shutil.copytree(ROOT / generated.REGISTRY, root / generated.REGISTRY)
+    # The decision's Rego: of the bundle, and what the page of the rules is written from.
+    (root / policy_page.REGO).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / policy_page.REGO, root / policy_page.REGO)
     outcome = generated.write(root, "tools")
     # The registry's policy data is of the bundle, so its hash is written after it.
     assert (outcome.status, outcome.lines) == (
@@ -51,6 +55,8 @@ def written(root: Path) -> Path:
     )
     outcome = generated.write(root, "primitives")
     assert (outcome.status, outcome.lines) == ("passed", [f"wrote {PRIMITIVES_PAGE}"])
+    outcome = generated.write(root, "policy-page")
+    assert (outcome.status, outcome.lines) == ("passed", [f"wrote {POLICY_PAGE}"])
     return root / generated.SCHEMAS
 
 
@@ -65,7 +71,7 @@ def checkout(tmp_path: Path) -> tuple[Path, Path]:
 
 def test_the_committed_files_match_a_fresh_generation(infra_checkout: Path) -> None:
     outcome = generated.run(ROOT, infra_checkout)
-    assert outcome.lines == ["12 generated file(s) match a fresh generation"]
+    assert outcome.lines == ["13 generated file(s) match a fresh generation"]
     assert outcome.status == "passed"
     assert sorted(p.name for p in (ROOT / generated.SCHEMAS).iterdir()) == NAMES
     assert sorted(p.name for p in (ROOT / generated.TOOL_SCHEMAS).iterdir()) == [
@@ -76,6 +82,7 @@ def test_the_committed_files_match_a_fresh_generation(infra_checkout: Path) -> N
         assert [p.name for p in (ROOT / name).parent.iterdir()] == ["data.json"]
     assert [generated.TARGETS[Path(name)] for name in COMPILED] == ["tools"] * 4
     assert generated.TARGETS[Path(PRIMITIVES_PAGE)] == "primitives"
+    assert generated.TARGETS[Path(POLICY_PAGE)] == "policy-page"
     assert generated.TARGETS[Path(BUNDLE_HASH)] == "bundle"
     assert Path(BUNDLE_HASH) == generated.BUNDLE_HASH == generated.BUNDLE / bundle.HASH_FILE
     assert [p.name for p in (ROOT / BUNDLE_HASH).parent.iterdir()] == ["data.json"]
@@ -86,7 +93,7 @@ def test_without_a_checkout_the_schemas_are_compared_and_the_check_is_skipped() 
     outcome = generated.run(ROOT)
     assert outcome.status == "skipped"
     assert outcome.lines == [
-        f"11 generated file(s) match a fresh generation; {TABLE} was not compared: {NO_CHECKOUT}"
+        f"12 generated file(s) match a fresh generation; {TABLE} was not compared: {NO_CHECKOUT}"
     ]
 
 
@@ -109,17 +116,30 @@ def test_a_schema_file_is_sorted_indented_json_with_a_final_newline(tmp_path: Pa
         "array",
     )
     assert schema["$defs"]["Tool"]["additionalProperties"] is False
-    # What the registry is compiled to: three JSON files of that form, and the page.
-    for name in COMPILED[:3]:
+    # What the registry is compiled to: two JSON files of that form, the tools as a model
+    # is given them, and the page.
+    for name in (POLICY_TOOLS, POLICY_REGISTRY):
         text = (tmp_path / name).read_text(encoding="utf-8")
         loaded = json.loads(text)
         assert text == json.dumps(loaded, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
-    assert [one["type"] for one in json.loads((tmp_path / MODEL_TOOLS).read_text())] == [
-        "function"
-    ] * 36
+    # The model's tools keep the order they are sent in, which a sorted file would hide:
+    # a mutating tool's ``_meta`` after its own arguments, and the confidence last in it.
+    text = (tmp_path / MODEL_TOOLS).read_text(encoding="utf-8")
+    tools = json.loads(text)
+    assert text == json.dumps(tools, indent=2, ensure_ascii=False) + "\n"
+    assert [one["type"] for one in tools] == ["function"] * 36
+    assert [list(one) for one in tools] == [["type", "function"]] * 36
+    restart = next(one["function"] for one in tools if one["function"]["name"] == "restart_service")
+    assert list(restart) == ["name", "description", "parameters"]
+    assert list(restart["parameters"]["properties"]) == ["node", "unit", "_meta"]
+    assert restart["parameters"]["required"] == ["node", "unit", "_meta"]
+    stated = restart["parameters"]["properties"]["_meta"]
+    assert list(stated["properties"]) == ["rationale", "expected_effect", "action_confidence"]
+    assert stated["required"] == ["rationale", "expected_effect", "action_confidence"]
+    assert text != json.dumps(tools, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
     assert len(json.loads((tmp_path / POLICY_TOOLS).read_text())) == 41
     assert sorted(json.loads((tmp_path / POLICY_REGISTRY).read_text())) == ["hash", "version"]
-    for name in (TOOLS_PAGE, PRIMITIVES_PAGE):
+    for name in (TOOLS_PAGE, PRIMITIVES_PAGE, POLICY_PAGE):
         assert (tmp_path / name).read_text(encoding="utf-8").startswith("---\ntitle: ")
     assert generated.run(tmp_path).status == "skipped"
 
@@ -269,11 +289,13 @@ def test_without_the_directory_every_file_is_missing(tmp_path: Path) -> None:
     assert outcome.status == "failed"
     assert outcome.lines == [
         "platform/tools/registry: .: cannot be read (FileNotFoundError)",
+        "platform/policy/potka/action.rego: cannot be read (FileNotFoundError)",
         "platform/policy: the bundle is no directory",
         *(f"platform/schemas/catalog/{name}: missing (make schemas writes it)" for name in NAMES),
         f"{REGISTRY}: missing (make schemas writes it)",
         *(f"{name}: missing (make tools writes it)" for name in COMPILED),
         f"{PRIMITIVES_PAGE}: missing (make primitives writes it)",
+        f"{POLICY_PAGE}: missing (make policy-page writes it)",
         f"{BUNDLE_HASH}: missing (make bundle writes it)",
     ]
 
@@ -284,15 +306,17 @@ def test_the_bundles_hash_is_of_its_files_and_written_after_them(tmp_path: Path)
     kept = tmp_path / BUNDLE_HASH
     assert kept.read_text(encoding="utf-8") == bundle.hash_file(bundle.bundle_hash(directory))
     assert bundle.kept_hash(directory) == bundle.bundle_hash(directory)
-    # A file of the bundle that changes, a decision for example, changes the hash.
+    # A file of the bundle that changes, a decision for example, changes the hash. A
+    # comment after the rules changes no rule's annotation, so the page stays the same.
     rego = directory / "potka" / "action.rego"
-    rego.write_text("package potka.action\n", encoding="utf-8")
+    decision = rego.read_text(encoding="utf-8")
+    rego.write_text(decision + "\n# More.\n", encoding="utf-8")
     said = f"{BUNDLE_HASH}: differs from a fresh generation (make bundle)"
     assert generated.run(tmp_path).lines == [said]
     outcome = generated.write(tmp_path, "bundle")
     assert (outcome.status, outcome.lines) == ("passed", [f"wrote {BUNDLE_HASH}"])
     assert generated.run(tmp_path).status == "skipped"
-    rego.write_text("package potka.action\n\n", encoding="utf-8")
+    rego.write_text(decision + "\n# More.\n\n", encoding="utf-8")
     assert generated.run(tmp_path).lines == [said]
     # A hash written by hand is no fresh generation either.
     generated.write(tmp_path, "bundle")
@@ -322,7 +346,9 @@ def test_writing_the_tools_writes_the_bundles_hash_too(tmp_path: Path) -> None:
     written(tmp_path)
     registry = tmp_path / generated.REGISTRY
     before = (tmp_path / BUNDLE_HASH).read_text(encoding="utf-8")
-    (registry / "VERSION").write_text("3\n", encoding="utf-8")
+    # Another version than the release's, whatever that is.
+    version = int((registry / "VERSION").read_text(encoding="utf-8"))
+    (registry / "VERSION").write_text(f"{version + 1}\n", encoding="utf-8")
     assert generated.write(tmp_path, "tools").status == "passed"
     assert (tmp_path / BUNDLE_HASH).read_text(encoding="utf-8") != before
     assert generated.run(tmp_path).status == "skipped"
@@ -340,7 +366,7 @@ def test_the_table_is_written_and_compared_with_the_checkout(checkout: tuple[Pat
     outcome = generated.run(root, repo)
     assert (outcome.status, outcome.lines) == (
         "passed",
-        ["12 generated file(s) match a fresh generation"],
+        ["13 generated file(s) match a fresh generation"],
     )
     assert generated.run(root).status == "skipped"
 
@@ -390,7 +416,7 @@ def test_the_command_line_checks_and_writes(
     monkeypatch.setattr(generated, "extract", lambda root, incus=None: Outcome("passed"))
     assert cli.main(["generated"]) == 2
     out, err = capsys.readouterr()
-    assert out.startswith("11 generated file(s) match a fresh generation; ")
+    assert out.startswith("12 generated file(s) match a fresh generation; ")
     assert err == "generated: skipped\n"
     (root / generated.SCHEMAS / "scenario.schema.json").unlink()
     assert cli.main(["generated", "--infra", str(repo)]) == 1
@@ -419,7 +445,7 @@ def test_the_command_line_checks_and_writes(
     assert cli.main(["generated", "--write", "primitives"]) == 0
     assert capsys.readouterr().out == f"wrote {PRIMITIVES_PAGE}\n"
     assert cli.main(["generated", "--infra", str(repo)]) == 0
-    assert capsys.readouterr().out == "12 generated file(s) match a fresh generation\n"
+    assert capsys.readouterr().out == "13 generated file(s) match a fresh generation\n"
     with pytest.raises(SystemExit):
         cli.main(["generated", "--write", "everything"])
 

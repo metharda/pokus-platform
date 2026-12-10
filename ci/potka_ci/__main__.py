@@ -72,7 +72,15 @@ def _parser() -> argparse.ArgumentParser:
     )
     n.add_argument(
         "--write",
-        choices=["schemas", "tools", "primitives", "bundle", "golden-images", "incus-api"],
+        choices=[
+            "schemas",
+            "tools",
+            "primitives",
+            "policy-page",
+            "bundle",
+            "golden-images",
+            "incus-api",
+        ],
         help="write the files of one kind instead of comparing every file",
     )
     i = checks.add_parser("incus-sources", help="fetch Incus's two files of the API extract")

@@ -192,6 +192,15 @@
           "title": "Endpoints",
           "type": "array"
         },
+        "fault_write_paths": {
+          "description": "The files, and the directories with everything below them, a fault may write.",
+          "items": {
+            "pattern": "^(/[^/]+)+$",
+            "type": "string"
+          },
+          "title": "Fault Write Paths",
+          "type": "array"
+        },
         "golden": {
           "$ref": "#/$defs/Golden",
           "description": "The golden image the node, or its derived image, is built on."
@@ -222,6 +231,7 @@
         "components",
         "allowed_read_paths",
         "patchable_paths",
+        "fault_write_paths",
         "endpoints"
       ],
       "title": "Node",
@@ -229,8 +239,33 @@
     },
     "Patchable": {
       "additionalProperties": false,
-      "description": "A path a tool may patch, and the command that checks the result.",
+      "description": "A path a tool may patch, what a patch may write there, and the command that checks it.",
       "properties": {
+        "directives": {
+          "anyOf": [
+            {
+              "items": {
+                "pattern": "^[a-z][a-z0-9_]{0,63}$",
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The directives a patch may write in nginx's configuration; null for a plain path.",
+          "title": "Directives"
+        },
+        "format": {
+          "description": "What the files are: nginx's configuration, or files of which nothing is run.",
+          "enum": [
+            "nginx",
+            "plain"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
         "path": {
           "description": "A file, or a directory for every file below it.",
           "pattern": "^(/[^/]+)+$",
@@ -254,11 +289,43 @@
           ],
           "description": "The command and its arguments, run after a patch; null for no check. Never a shell's.",
           "title": "Validator"
+        },
+        "validator_gid": {
+          "anyOf": [
+            {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The group the validator runs as, never root; null without a validator.",
+          "title": "Validator Gid"
+        },
+        "validator_uid": {
+          "anyOf": [
+            {
+              "maximum": 2147483647,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The user the validator runs as, never root; null without a validator.",
+          "title": "Validator Uid"
         }
       },
       "required": [
         "path",
-        "validator"
+        "format",
+        "directives",
+        "validator",
+        "validator_uid",
+        "validator_gid"
       ],
       "title": "Patchable",
       "type": "object"

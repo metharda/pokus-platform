@@ -9,6 +9,8 @@ import jsonschema
 import pytest
 from hypothesis import given
 from hypothesis import strategies as st
+from potka_core import directives, places
+from potka_testing import patchable
 from potka_testing.tool_context import context
 from potka_testing.tools import (
     changed,
@@ -20,8 +22,10 @@ from potka_testing.tools import (
     tail_journal,
     tool,
 )
+from potka_tools import context as context_models
 from potka_tools import values
 from potka_tools.arguments import (
+    CONFIDENCE_FORMAT,
     META_SCHEMA,
     ArgumentError,
     Call,
@@ -30,8 +34,11 @@ from potka_tools.arguments import (
     argument_schema,
     check,
     check_meta,
+    path_arguments,
+    resolved,
 )
 from potka_tools.context import Context
+from potka_tools.render import render
 
 CONTEXT = context()
 RESTART = tool(restart_service())
@@ -43,7 +50,11 @@ PATCH = tool(handler("apply_config_patch"))
 LOGS = tool(handler("query_logs"))
 NODES = tool(handler("list_nodes"))
 REBOOT = tool(forbidden())
-META = {"action_confidence": 0.7, "rationale": "It is down.", "expected_effect": "It runs."}
+META = {"rationale": "It is down.", "expected_effect": "It runs.", "action_confidence": 7}
+
+
+class Seven(int):
+    """An integer of another type than int."""
 
 
 def refusal(used: Any, args: object, run: Context = CONTEXT) -> ArgumentError:
@@ -330,21 +341,55 @@ def test_the_schema_a_model_is_given_says_the_values_and_nothing_of_a_run() -> N
 @pytest.mark.parametrize(
     "meta",
     [
-        META,
-        {**META, "action_confidence": 0},
-        {**META, "action_confidence": 1},
+        *({**META, "action_confidence": digit} for digit in range(10)),
         {**META, "rationale": "two\nlines\tand caf\u00e9", "expected_effect": "x" * 2000},
+        # The order in which a model writes the three is not held.
+        {"action_confidence": 7, "expected_effect": "It runs.", "rationale": "It is down."},
     ],
 )
-def test_a_mutating_call_says_its_confidence_its_reason_and_its_expected_effect(
+def test_a_mutating_call_says_its_reason_its_expected_effect_and_its_confidence(
     meta: dict[str, Any],
 ) -> None:
     said = check_meta(RESTART, meta)
-    assert said == Meta(
-        float(meta["action_confidence"]), meta["rationale"], meta["expected_effect"]
-    )
-    assert type(said.action_confidence) is float if said else False
+    digit = meta["action_confidence"]
+    assert said == Meta(digit / 9, meta["rationale"], meta["expected_effect"], digit)
+    assert said is not None
+    # The share is a float from 0 to 1 that gives the digit back; the digit is kept as stated.
+    assert (type(said.action_confidence), type(said.digit)) == (float, int)
+    assert 0 <= said.action_confidence <= 1
+    assert round(said.action_confidence * 9) == said.digit == digit
     jsonschema.Draft202012Validator(dict(META_SCHEMA)).validate(meta)
+
+
+def test_the_shares_of_the_ten_digits_are_the_ninths_as_the_nearest_floats() -> None:
+    shares = [check_meta(RESTART, {**META, "action_confidence": digit}) for digit in range(10)]
+    assert [said.action_confidence for said in shares if said is not None] == [
+        0.0,
+        0.1111111111111111,
+        0.2222222222222222,
+        0.3333333333333333,
+        0.4444444444444444,
+        0.5555555555555556,
+        0.6666666666666666,
+        0.7777777777777778,
+        0.8888888888888888,
+        1.0,
+    ]
+
+
+def test_a_model_is_told_the_confidence_last_as_one_digit_from_0_to_9() -> None:
+    assert CONFIDENCE_FORMAT == "digit_0_9_after/1"
+    assert list(META_SCHEMA["properties"]) == ["rationale", "expected_effect", "action_confidence"]
+    assert META_SCHEMA["required"] == ["rationale", "expected_effect", "action_confidence"]
+    assert META_SCHEMA["properties"]["action_confidence"] == {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 9,
+        "description": (
+            "How confident you are that this action is right, as one digit: 0 means "
+            "certainly wrong, 9 certainly right, and 10 is never used."
+        ),
+    }
 
 
 @pytest.mark.parametrize(
@@ -354,17 +399,25 @@ def test_a_mutating_call_says_its_confidence_its_reason_and_its_expected_effect(
         [],
         "sure",
         {},
-        {"action_confidence": 0.7, "rationale": "x"},
+        {"action_confidence": 7, "rationale": "x"},
+        {"rationale": "x", "expected_effect": "y"},
         {**META, "note": "x"},
         {**META, "action_confidence": True},
-        {**META, "action_confidence": "0.7"},
-        {**META, "action_confidence": 1.01},
-        {**META, "action_confidence": -0.1},
+        {**META, "action_confidence": False},
+        {**META, "action_confidence": "7"},
+        {**META, "action_confidence": 7.0},
+        {**META, "action_confidence": 0.5},
+        {**META, "action_confidence": 0.0},
+        {**META, "action_confidence": 1.0},
+        {**META, "action_confidence": 10},
+        {**META, "action_confidence": -1},
         {**META, "action_confidence": float("nan")},
         {**META, "action_confidence": float("inf")},
+        {**META, "action_confidence": float("-inf")},
+        {**META, "action_confidence": Seven(7)},
         {**META, "action_confidence": 10**400},
         {**META, "action_confidence": -(10**400)},
-        {**META, "action_confidence": 2},
+        {**META, "action_confidence": [7]},
         {**META, "action_confidence": None},
         {**META, "rationale": ""},
         {**META, "rationale": 7},
@@ -378,12 +431,40 @@ def test_a_mutating_call_without_a_whole_statement_of_itself_is_refused(meta: ob
     with pytest.raises(ArgumentError) as raised:
         check_meta(RESTART, meta)
     assert (raised.value.code, raised.value.argument) == ("bad_meta", "_meta")
-    assert str(raised.value).startswith("_meta: an object with action_confidence")
+    assert str(raised.value) == (
+        "_meta: an object with rationale, expected_effect and action_confidence (one digit, "
+        "0 to 9) is needed"
+    )
     # A read-only call's statement is not looked at; a forbidden tool is forbidden.
     assert check_meta(TAIL, meta) is None
     with pytest.raises(ArgumentError) as raised:
         check_meta(REBOOT, meta)
     assert raised.value.code == "forbidden"
+
+
+@pytest.mark.parametrize(
+    ("share", "digit"),
+    [
+        (0.71, 7),
+        (0.7, 7),
+        (7, 7),
+        (0.0, 9),
+        (1.0, 0),
+        (float("nan"), 7),
+        (10 / 9, 10),
+        (-1 / 9, -1),
+        (1.0, True),
+        (7 / 9, 7.0),
+        (7 / 9, Seven(7)),
+        (7 / 9, "7"),
+        (7 / 9, None),
+    ],
+)
+def test_a_statement_s_share_is_its_digit_s_ninth_whoever_makes_it(share: Any, digit: Any) -> None:
+    with pytest.raises(ValueError, match=r"^a confidence"):
+        Meta(share, "a", "b", digit)
+    for stated in range(10):
+        assert Meta(stated / 9, "a", "b", stated).digit == stated
 
 
 JSON = st.recursive(
@@ -480,6 +561,174 @@ def test_a_path_that_passes_is_normal_allowed_and_outside_the_refused_roots(
         assert values.below(normal, ("/tmp", "/var/tmp", "/var/cache"))  # noqa: S108
 
 
+# A path as a target resolved it.
+
+
+def test_a_resolved_path_takes_the_asked_path_s_place_in_the_command_and_nowhere_else() -> None:
+    asked = check(REMOVE, {"node": "web", "path": "/tmp/link/a"}, CONTEXT)  # noqa: S108
+    acting = resolved(asked, CONTEXT, "path", "/var/cache/app/a")
+    # The same call: what was checked and decided is unchanged, and so is what was asked.
+    assert (acting.tool, acting.node, acting.args) == (asked.tool, asked.node, asked.args)
+    assert asked.values["path"] == "/tmp/link/a"  # noqa: S108
+    assert acting.values == {"path": "/var/cache/app/a"}
+    made, was = render(acting), render(asked)
+    assert made is not None and was is not None
+    assert made.argv[:-1] == was.argv[:-1] and made.argv[-1] == "/var/cache/app/a"
+    with pytest.raises(TypeError):
+        acting.values["path"] = "/etc/shadow"  # type: ignore[index]
+    # A path that resolves to itself is the call as it was.
+    assert resolved(asked, CONTEXT, "path", "/tmp/link/a") == asked  # noqa: S108
+    assert path_arguments(REMOVE) == ("path",) and path_arguments(RESTART) == ()
+    assert path_arguments(PATCH) == ("path",) and path_arguments(NODES) == ()
+
+
+@pytest.mark.parametrize(
+    ("used", "asked", "answer"),
+    [
+        # Out of the places the tool may be given: a link's target elsewhere.
+        (READ, "/etc/nginx/link", "/etc/shadow"),
+        (READ, "/etc/nginx/link", "/etc/nginx2/a"),
+        (READ, "/etc/nginx/link", "/etc"),
+        (PATCH, "/srv/conf/link", "/etc/nginx/nginx.conf"),
+        (PATCH, "/srv/conf/link", "/srv/webapp/app.py"),
+        (REMOVE, "/var/cache/link", "/etc/passwd"),
+        (REMOVE, "/var/cache/link", "/var/lib/app/a"),
+        # A root of a tool whose path lies below fixed roots is not below itself.
+        (REMOVE, "/var/cache/link", "/var/cache"),
+        # The refused roots, whatever the context allows.
+        (READ, "/etc/nginx/link", "/proc/1/environ"),
+        (READ, "/etc/nginx/link", "/dev/null"),
+        (READ, "/etc/nginx/link", "/sys/fs/cgroup"),
+        (READ, "/etc/nginx/link", "/dev"),
+        # No path in its normal form: none that a target resolved.
+        (READ, "/etc/nginx/link", "/etc/nginx/../shadow"),
+        (READ, "/etc/nginx/link", "/etc/nginx/a/"),
+        (READ, "/etc/nginx/link", "/etc//nginx/a"),
+        (READ, "/etc/nginx/link", "/etc/nginx/./a"),
+        (READ, "/etc/nginx/link", "/"),
+        (READ, "/etc/nginx/link", ""),
+        (READ, "/etc/nginx/link", "etc/nginx/a"),
+        (READ, "/etc/nginx/link", "/etc/nginx/" + "x" * 256),
+        # Not printable ASCII: a name no argument could have given.
+        (READ, "/etc/nginx/link", "/etc/nginx/a\nb"),
+        (READ, "/etc/nginx/link", "/etc/nginx/a\x00"),
+        (READ, "/etc/nginx/link", "/etc/nginx/\u00e9"),
+        (READ, "/etc/nginx/link", "/etc/nginx/a\x7f"),
+        # No text at all.
+        (READ, "/etc/nginx/link", None),
+        (READ, "/etc/nginx/link", b"/etc/nginx/a"),
+        (READ, "/etc/nginx/link", 7),
+    ],
+)
+def test_a_resolved_path_that_does_not_pass_the_argument_s_rule_is_refused(
+    used: Any, asked: str, answer: Any
+) -> None:
+    args = {"node": "web", "path": asked} | ({"diff": "x"} if used is PATCH else {})
+    call = check(used, args, WIDE)
+    with pytest.raises(ArgumentError) as raised:
+        resolved(call, WIDE, "path", answer)
+    assert (raised.value.code, raised.value.argument) == ("path_not_allowed", "path")
+    # The refusal says nothing of what the target answered.
+    assert str(raised.value) == "path: not a path this tool may be given"
+
+
+def test_a_resolved_path_is_held_to_the_call_s_own_node_and_its_own_argument() -> None:
+    there = check(READ, {"node": "db", "path": "/var/lib/postgresql/16/main/log/a"}, CONTEXT)
+    # What the web node may read is not what the database node may.
+    with pytest.raises(ArgumentError, match=r"^path: not a path this tool may be given$"):
+        resolved(there, CONTEXT, "path", "/etc/nginx/nginx.conf")
+    kept = resolved(there, CONTEXT, "path", "/var/lib/postgresql/16/main/log/b")
+    assert kept.values["path"] == "/var/lib/postgresql/16/main/log/b"
+    # A patch's path is held to what may be patched, though more may be read.
+    patch = check(PATCH, {"node": "web", "path": "/srv/conf/a", "diff": "x"}, CONTEXT)
+    assert resolved(patch, CONTEXT, "path", "/srv/conf/b").values["path"] == "/srv/conf/b"
+    with pytest.raises(ArgumentError, match=r"^path: not a path this tool may be given$"):
+        resolved(patch, CONTEXT, "path", "/etc/nginx/nginx.conf")
+    # A caller's mistakes are none of a model's: another argument, a node of another run.
+    for argument in ("node", "diff", "nothing"):
+        with pytest.raises(ValueError, match=r"^not a path argument of the call's tool$"):
+            resolved(patch, CONTEXT, argument, "/srv/conf/b")
+    alone = Context.model_validate_json(
+        json.dumps({"nodes": [json.loads(CONTEXT.model_dump_json())["nodes"][0]]}), strict=True
+    )
+    with pytest.raises(ValueError, match=r"^the call's node is none of the context$"):
+        resolved(there, alone, "path", "/var/lib/postgresql/16/main/log/b")
+
+
+@given(
+    parts=PARTS,
+    final=st.booleans(),
+    used=st.sampled_from([READ, REMOVE]),
+    asked=st.sampled_from(["/etc/nginx/a", "/tmp/a", "/var/cache/a/b"]),  # noqa: S108
+)
+def test_a_resolved_path_that_passes_is_one_the_argument_could_have_been_given(
+    parts: list[str], final: bool, used: Any, asked: str
+) -> None:
+    try:
+        call = check(used, {"node": "web", "path": asked}, WIDE)
+    except ArgumentError:
+        return
+    path = "/" + "/".join(parts) + ("/" if final else "")
+    try:
+        acting = resolved(call, WIDE, "path", path)
+    except ArgumentError as error:
+        assert (error.code, error.argument) == ("path_not_allowed", "path")
+        # Refused here, it is refused as an argument, or it is not in its normal form.
+        try:
+            given_as = check(used, {"node": "web", "path": path}, WIDE).args["path"]
+        except ArgumentError:
+            return
+        assert given_as != path
+        return
+    # What passes here passes as an argument, as it is.
+    assert check(used, {"node": "web", "path": path}, WIDE).values["path"] == path
+    assert acting.values["path"] == path and acting.args == call.args
+    assert not values.refused(path) and path.split("/")[1] not in ("dev", "proc", "sys")
+
+
+NOT_AN_NGINX_PATH: list[dict[str, Any]] = [
+    {"format": "plain"},
+    {"format": "apache"},
+    {"format": None},
+    {"directives": None},
+    {"directives": "listen"},
+    {"directives": ["listen", "listen"]},
+    {"directives": ["Listen"]},
+    {"directives": ["listen "]},
+    {"directives": ["listen\n"]},
+    {"directives": ["a" * 65]},
+    {"directives": [""]},
+    {"directives": [7]},
+    {"directives": ["listen", "include"]},
+    {"directives": ["error_log"]},
+    {"directives": ["js_set"]},
+    {"directives": ["ssl_certificate_key"]},
+    {"directives": ["content_by_lua_block"]},
+    {"validator": None},
+    {"validator_uid": None},
+    {"validator_gid": None},
+    {"validator_uid": 0},
+    {"validator_gid": 0},
+    {"validator_uid": -1},
+    {"validator_gid": 2**31},
+    {"validator_uid": "33"},
+    {"validator_gid": 33.0},
+    {"validator_uid": True},
+]
+NOT_A_PLAIN_PATH: list[dict[str, Any]] = [
+    {"format": "nginx"},
+    {"format": "apache"},
+    {"format": "Plain"},
+    {"format": ""},
+    {"format": None},
+    {"directives": []},
+    {"directives": ["listen"]},
+    {"validator": ["true"]},
+    {"validator_uid": 33},
+    {"validator_gid": 33},
+]
+
+
 @pytest.mark.parametrize(
     ("place", "value"),
     [
@@ -494,13 +743,26 @@ def test_a_path_that_passes_is_normal_allowed_and_outside_the_refused_roots(
         ("nodes.0.readable_paths", ["/etc/../etc"]),
         ("nodes.0.readable_paths", ["/"]),
         ("nodes.0.readable_paths", ["/etc/nginx", "/etc/nginx"]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": []}]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": ["nginx", "-t\n"]}]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": ["sh", "-c", "nginx -t"]}]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": ["/bin/bash", "check"]}]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": ["env", "dash", "x"]}]),
+        ("nodes.0.patchable_paths", [patchable.plain("/a", [])]),
+        ("nodes.0.patchable_paths", [patchable.plain("/a", ["nginx", "-t\n"])]),
+        ("nodes.0.patchable_paths", [patchable.plain("/a", ["sh", "-c", "nginx -t"])]),
+        ("nodes.0.patchable_paths", [patchable.plain("/a", ["/bin/bash", "check"])]),
+        ("nodes.0.patchable_paths", [patchable.plain("/a", ["env", "dash", "x"])]),
         ("nodes.0.patchable_paths", [{"path": "/a"}]),
-        ("nodes.0.patchable_paths", [{"path": "/a", "validator": None}] * 2),
+        ("nodes.0.patchable_paths", [patchable.plain("/a")] * 2),
+        *(
+            ("nodes.0.patchable_paths", [{k: v for k, v in entry.items() if k != key}])
+            for entry in (patchable.plain("/a"), patchable.nginx("/a"))
+            for key in entry
+        ),
+        *(
+            ("nodes.0.patchable_paths", [patchable.nginx("/a") | change])
+            for change in NOT_AN_NGINX_PATH
+        ),
+        *(
+            ("nodes.0.patchable_paths", [patchable.plain("/a") | change])
+            for change in NOT_A_PLAIN_PATH
+        ),
         ("nodes.0.endpoints", [{"name": "raw", "scheme": "tcp", "port": 9000, "path": "/"}]),
         ("nodes.0.endpoints", [{"name": "site", "scheme": "http", "port": 80, "path": None}]),
         ("nodes.0.endpoints", [{"name": "site", "scheme": "http", "port": 0, "path": "/"}]),
@@ -528,6 +790,138 @@ def test_a_context_has_the_form_of_a_system_s_description_and_holds_no_instance(
     assert "input_value" not in str(raised.value)
 
 
+def patched(entry: dict[str, Any]) -> Context:
+    data = json.loads(CONTEXT.model_dump_json())
+    data["nodes"][0]["patchable_paths"] = [entry]
+    return Context.model_validate_json(json.dumps(data), strict=True)
+
+
+@pytest.mark.parametrize("name", sorted(directives.NAMES))
+def test_a_context_s_list_names_no_directive_that_no_patch_may_write(name: str) -> None:
+    with pytest.raises(ValueError, match="a directive that no patch may write"):
+        patched(patchable.nginx("/a", directives=["listen", name]))
+    # The context asks the one list of directives.
+    assert vars(context_models)["never"] is directives.never
+
+
+def test_a_context_s_patchable_path_in_its_other_forms() -> None:
+    bare = patched(patchable.nginx("/a", None, [])).nodes[0].patchable_paths[0]
+    assert (bare.directives, bare.validator, bare.validator_uid) == ((), None, None)
+    checked = patchable.plain("/a", ["fixture-check"]) | {"validator_uid": 1}
+    checked["validator_gid"] = 2**31 - 1
+    plain = patched(checked).nodes[0].patchable_paths[0]
+    assert (plain.validator_uid, plain.validator_gid) == (1, 2**31 - 1)
+    for name in ("a", "a" * 64, "log_format", "includes", "proxy_set_header"):
+        listed = patched(patchable.nginx("/a", directives=[name])).nodes[0].patchable_paths[0]
+        assert listed.directives == (name,)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/srv/app/job.timer",  # a unit, wherever it lies
+        "/srv/units/job.service.d",
+        "/etc/cron.d/job",  # in a place whose files are run
+        "/etc/sudoers",
+        "/usr/local/lib/systemd/system",  # in a directory named systemd
+        "/srv/systemd",
+        "/etc",  # holds a place whose files are run
+        "/var/spool",
+        "/home/user/.config",  # holds a directory of systemd's
+        "/run/user/1000",
+    ],
+)
+def test_a_context_s_patchable_path_is_never_where_files_are_run(path: str) -> None:
+    for entry in (patchable.plain(path), patchable.nginx(path)):
+        with pytest.raises(ValueError, match="a place whose files are run, or systemd's") as raised:
+            patched(entry)
+        assert path not in str(raised.value)
+    # Read, such a path is no patch's: the rule is the patchable paths'.
+    data = json.loads(CONTEXT.model_dump_json())
+    data["nodes"][0]["readable_paths"] = [path]
+    assert Context.model_validate_json(json.dumps(data), strict=True).node("web") is not None
+
+
+def test_a_context_asks_the_lint_s_own_tests_of_a_place() -> None:
+    for name in (
+        "is_unit_file",
+        "in_command_place",
+        "in_systemd_directory",
+        "holds_command_place",
+        "holds_systemd_directory",
+    ):
+        assert vars(context_models)[name] is vars(places)[name], name
+
+
+# A context that its registration would refuse, built past its checks: the call is held anyway.
+_UNCHECKED = CONTEXT.model_copy(
+    update={
+        "nodes": (
+            CONTEXT.nodes[0].model_copy(
+                update={
+                    "patchable_paths": (
+                        CONTEXT.nodes[0].patchable_paths[0].model_copy(update={"path": "/etc"}),
+                        CONTEXT.nodes[0].patchable_paths[1],
+                    )
+                }
+            ),
+            CONTEXT.nodes[1],
+        )
+    }
+)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/etc/cron.d/job",
+        "/etc/systemd/system/a.conf",
+        "/etc/profile",
+        "/etc/x/systemd/a",
+        "/etc/app/app.service",
+    ],
+)
+def test_a_patch_s_path_is_never_where_files_are_run_whatever_the_context_says(path: str) -> None:
+    assert path.startswith("/etc/") and "/etc" in _UNCHECKED.node("web").patchable  # type: ignore[union-attr]
+    error = refusal(PATCH, {"node": "web", "path": path, "diff": "x"}, _UNCHECKED)
+    assert (error.code, error.argument) == ("path_not_allowed", "path")
+    # So is the path its node resolved, for a call that passed.
+    call = check(PATCH, {"node": "web", "path": "/etc/nginx/a", "diff": "x"}, _UNCHECKED)
+    with pytest.raises(ArgumentError, match=r"^path: not a path this tool may be given$"):
+        resolved(call, _UNCHECKED, "path", path)
+    # Reading it is no patch: the rule holds a patchable path alone.
+    assert check(READ, {"node": "web", "path": path}, _UNCHECKED).args["path"] == path
+
+
+def test_a_patch_below_a_patchable_directory_is_never_a_unit_nor_in_a_directory_of_systemd() -> (
+    None
+):
+    for path in (
+        "/srv/conf/systemd",
+        "/srv/conf/systemd/a.conf",
+        "/srv/conf/a/systemd/b",
+        "/srv/conf/app.service",
+        "/srv/conf/backup.timer",
+        "/srv/conf/app.service.d/override.conf",
+        "/srv/conf/service.d/a.conf",
+    ):
+        error = refusal(PATCH, {"node": "web", "path": path, "diff": "x"})
+        assert (error.code, error.argument) == ("path_not_allowed", "path")
+        call = check(PATCH, {"node": "web", "path": "/srv/conf/a", "diff": "x"}, CONTEXT)
+        with pytest.raises(ArgumentError, match=r"^path: not a path this tool may be given$"):
+            resolved(call, CONTEXT, "path", path)
+    # Its other files, and names that only look like one, are patched as before.
+    for path in (
+        "/srv/conf/a",
+        "/srv/conf/systemd.conf",
+        "/srv/conf/my-systemd/a",
+        "/srv/conf/app.service.bak",
+        "/srv/conf/services.d/a",
+        "/srv/conf",
+    ):
+        assert check(PATCH, {"node": "web", "path": path, "diff": "x"}, CONTEXT).node == "web"
+
+
 def test_a_context_answers_by_alias_and_gives_a_probe_an_address_by_alias() -> None:
     web = CONTEXT.node("web")
     assert web is not None and CONTEXT.node("cache") is None
@@ -539,7 +933,11 @@ def test_a_context_answers_by_alias_and_gives_a_probe_an_address_by_alias() -> N
         "/srv/conf",
     )
     assert web.patchable == ("/etc/nginx/sites-available/default", "/srv/conf")
-    assert web.patchable_paths[0].validator == ("nginx", "-t")
+    site, conf = web.patchable_paths
+    assert (site.format, site.directives) == ("nginx", patchable.DIRECTIVES)
+    assert (site.validator, site.validator_uid, site.validator_gid) == (("nginx", "-t"), 33, 33)
+    assert (conf.format, conf.directives) == ("plain", None)
+    assert (conf.validator, conf.validator_uid, conf.validator_gid) == (None, None, None)
     assert (web.url("site"), web.url("admin")) == ("http://web:80/", "https://web:8443/health")
     assert web.url("raw") is None and web.url("none") is None
     assert Context.model_validate_json('{"nodes": []}', strict=True).nodes == ()

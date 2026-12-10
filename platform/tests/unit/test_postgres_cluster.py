@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import os
+import socket
 import tempfile
+import threading
+import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 from potka_testing import postgres
-from potka_testing.postgres import Server, check_major, find_bindir, reachable_by_others
+from potka_testing.postgres import (
+    RELAY,
+    Server,
+    check_major,
+    find_bindir,
+    reachable_by_others,
+    socket_directory,
+)
 
 Run = Callable[[Sequence[str], object, Path], None]
 
@@ -112,3 +122,91 @@ def test_the_variable_comes_first_and_a_system_major_needs_both_tools(
     monkeypatch.setattr(postgres, "LOCAL_BINDIR", tmp_path / "none")
     monkeypatch.setattr(postgres, "SYSTEM_BINDIRS", system)
     assert find_bindir({}) is None
+
+
+def test_a_server_with_a_socket_directory_gives_its_own() -> None:
+    with socket_directory(Server({"host": "/run/somewhere", "port": "5432"}, 18)) as directory:
+        assert directory == "/run/somewhere"
+
+
+def to_its_end(sock: socket.socket) -> bytes:
+    pieces = []
+    while piece := sock.recv(65536):
+        pieces.append(piece)
+    return b"".join(pieces)
+
+
+def test_a_server_at_an_address_is_reached_through_a_socket_that_passes_every_byte_on() -> None:
+    answered: list[bytes] = []
+
+    def serve(listener: socket.socket) -> None:
+        # Two connections, each read to its end and answered with what it sent, reversed.
+        for _ in range(2):
+            taken, _ = listener.accept()
+            with taken:
+                answered.append(to_its_end(taken))
+                taken.sendall(answered[-1][::-1])
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        port = listener.getsockname()[1]
+        serving = threading.Thread(target=serve, args=(listener,), daemon=True)
+        serving.start()
+        with socket_directory(Server({"host": "127.0.0.1", "port": str(port)}, 18)) as directory:
+            base = Path(directory)
+            # The name a client looks for at the default port, whatever the server's own is.
+            assert [entry.name for entry in base.iterdir()] == [".s.PGSQL.5432"]
+            for sent in (b"first", bytes(range(256)) * 4096):
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+                    client.settimeout(10)
+                    client.connect(str(base / ".s.PGSQL.5432"))
+                    client.sendall(sent)
+                    client.shutdown(socket.SHUT_WR)
+                    assert to_its_end(client) == sent[::-1]
+        serving.join(10)
+        assert not serving.is_alive()
+    assert answered == [b"first", bytes(range(256)) * 4096]
+    assert not base.exists()
+
+
+def test_a_connection_still_open_at_the_end_is_ended_and_no_thread_of_the_relay_is_left() -> None:
+    def relaying() -> list[threading.Thread]:
+        return [thread for thread in threading.enumerate() if thread.name == RELAY]
+
+    assert relaying() == []
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(10)
+        port = listener.getsockname()[1]
+        with (
+            socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client,
+            socket_directory(Server({"host": "127.0.0.1", "port": str(port)}, 18)) as directory,
+        ):
+            client.settimeout(10)
+            client.connect(str(Path(directory) / ".s.PGSQL.5432"))
+            taken, _ = listener.accept()
+            taken.settimeout(10)
+            client.sendall(b"a")
+            assert taken.recv(1) == b"a"
+            # The thread that takes connections, and one for each way of the one that is open.
+            # The byte may cross before the second way's thread starts: the third is waited for.
+            deadline = time.monotonic() + 10
+            while len(relaying()) < 3 and time.monotonic() < deadline:
+                time.sleep(0.001)
+            assert len(relaying()) == 3
+        with taken:
+            # The server's side was ended at the block's end, though the client's was open.
+            assert taken.recv(1) == b""
+    assert relaying() == []
+
+
+def test_a_socket_whose_server_refuses_ends_the_connection() -> None:
+    # A port that is bound and does not listen refuses, and nothing else can take it meanwhile.
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as bound:
+        bound.bind(("127.0.0.1", 0))
+        port = bound.getsockname()[1]
+        with (
+            socket_directory(Server({"host": "127.0.0.1", "port": str(port)}, 18)) as directory,
+            socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client,
+        ):
+            client.settimeout(10)
+            client.connect(str(Path(directory) / ".s.PGSQL.5432"))
+            assert client.recv(1) == b""

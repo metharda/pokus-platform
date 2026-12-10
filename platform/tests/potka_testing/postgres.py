@@ -13,21 +13,30 @@ the superuser log in with a password (``scram-sha-256``), as in the lab.
 The server's binaries and the environment's ``PG*`` variables do not
 reach the cluster's settings, and the run's summary names the server the
 tests used.
+
+A service reaches the lab's server through a socket directory and in no
+other way. The throwaway cluster has one; CI's server listens on the
+runner's loopback, so a test that starts a service as a process asks
+:func:`socket_directory` for a directory whose socket passes every
+connection on to that address.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import pwd
 import shutil
+import socket
 import stat
 import subprocess
 import tempfile
+import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import psycopg
 import pytest
@@ -220,6 +229,98 @@ def local_cluster(bindir: Path) -> Iterator[Server]:
         finally:
             _run([*pg_ctl, "-m", "fast", "stop"], owner, base)
     finally:
+        shutil.rmtree(base, ignore_errors=True)
+
+
+def _pass_on(source: socket.socket, sink: socket.socket) -> None:
+    """Send what SOURCE gives to SINK until SOURCE ends, then end SINK's side of it."""
+    with contextlib.suppress(OSError):
+        while piece := source.recv(65536):
+            sink.sendall(piece)
+    with contextlib.suppress(OSError):
+        sink.shutdown(socket.SHUT_WR)
+
+
+RELAY: Final = "potka-pg-relay"
+"""The name of every thread of a socket directory's relay."""
+
+
+def _relay(
+    listener: socket.socket,
+    address: tuple[str, int],
+    held: list[socket.socket],
+    passing: list[threading.Thread],
+) -> None:
+    """Pass every connection LISTENER takes on to ADDRESS, until LISTENER is closed.
+
+    The sockets of the connections are added to HELD and the threads that
+    pass their bytes on to PASSING: whoever closes LISTENER ends both.
+    """
+    while True:
+        try:
+            near, _ = listener.accept()
+        except OSError:
+            return
+        try:
+            far = socket.create_connection(address, timeout=10)
+        except OSError:
+            near.close()
+            continue
+        far.settimeout(None)
+        held += [near, far]
+        for source, sink in ((near, far), (far, near)):
+            thread = threading.Thread(target=_pass_on, args=(source, sink), name=RELAY, daemon=True)
+            passing.append(thread)
+            thread.start()
+
+
+@contextmanager
+def socket_directory(server: Server) -> Iterator[str]:
+    """A directory whose socket reaches SERVER, as a service's ``socket_dir`` names one.
+
+    A server that is reached through a socket directory gives its own.
+    For one that is reached at an address, a directory is made with a
+    socket of the name a client looks for at the default port, and what
+    connects there is passed on to the address byte for byte; the
+    directory is removed when the block ends, and its connections with it.
+
+    Args:
+        server: The tests' server.
+
+    Yields:
+        The directory, as an absolute path.
+    """
+    host = str(server.params["host"])
+    if host.startswith("/"):
+        yield host
+        return
+    address = (host, int(server.params.get("port", PORT)))
+    base = Path(tempfile.mkdtemp(prefix="potka-pg-"))
+    listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    held: list[socket.socket] = []
+    passing: list[threading.Thread] = []
+    taking = (listener, address, held, passing)
+    relay = threading.Thread(target=_relay, args=taking, name=RELAY, daemon=True)
+    try:
+        listener.bind(str(base / f".s.PGSQL.{PORT}"))
+        listener.listen()
+        relay.start()
+        yield str(base)
+    finally:
+        # A blocked accept does not end when its socket is closed: it is woken first.
+        with contextlib.suppress(OSError):
+            listener.shutdown(socket.SHUT_RDWR)
+        listener.close()
+        # Nothing is taken any more once the relay has ended: what it held is all there is.
+        if relay.is_alive():
+            relay.join(10)
+        for sock in held:
+            # Nor does a blocked read: a connection still open is woken, and so ended.
+            with contextlib.suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+            sock.close()
+        for thread in passing:
+            thread.join(10)
         shutil.rmtree(base, ignore_errors=True)
 
 

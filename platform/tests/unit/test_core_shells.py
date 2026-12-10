@@ -10,6 +10,7 @@ import pytest
 from potka_core import shells
 from potka_core.catalog.blueprint import Patchable
 from potka_core.catalog.lint import lint
+from potka_testing import patchable as entry
 from potka_testing.fixture_catalog import copy_fixture, edit_yaml
 from potka_testing.tool_views import LIBRARY, TOOLS
 from potka_tools import context, template
@@ -40,7 +41,7 @@ def test_the_list_is_one_object_for_everything_that_uses_it() -> None:
 
 def patchable(validator: Any) -> Patchable:
     """A patchable path as a catalog's file gives it."""
-    return Patchable.model_validate_json(json.dumps({"path": "/etc/nginx", "validator": validator}))
+    return Patchable.model_validate_json(json.dumps(entry.nginx("/etc/nginx", validator)))
 
 
 @pytest.mark.parametrize(

@@ -34,3 +34,14 @@ def test_the_agent_code_imports_only_itself_and_the_standard_library() -> None:
                 assert top == "potka_agent" or top in sys.stdlib_module_names, (
                     f"{source}: imports {name}"
                 )
+
+
+def test_the_agent_package_does_not_depend_on_the_database_package() -> None:
+    lock = tomllib.loads((PACKAGES.parent / "uv.lock").read_text(encoding="utf-8"))
+    locked = {package["name"]: package for package in lock["package"]}
+    # The database package is in the workspace, and the agent's has nothing to do with it:
+    # the lock gives the agent's package no dependency at all.
+    assert "potka-db" in locked
+    assert locked["potka-agent"].get("dependencies", []) == []
+    for source in sorted((AGENT / "src").rglob("*.py")):
+        assert "potka_db" not in source.read_text(encoding="utf-8")

@@ -20,6 +20,9 @@ deployed release needs no generation step:
 * the page that lists the fault primitives and probes
   (``platform/docs/primitives.md``, from potka-primitives' classes); ``make
   primitives`` writes it;
+* the page of the policy's rules (``platform/docs/policy.md``, from the
+  rules' annotations in the bundle's Rego; ``potka_ci.policy_page``);
+  ``make policy-page`` writes it;
 * the golden images table (``platform/infra-data/golden-images.json``, from
   pokus-infrastructure's blueprints at INFRA_PIN; ``make golden-images``
   writes it; ``potka_ci.golden_images``);
@@ -49,7 +52,7 @@ import json
 from pathlib import Path
 from typing import Literal
 
-from potka_ci import golden_images, incus_api
+from potka_ci import golden_images, incus_api, policy_page
 from potka_ci.outcome import Outcome
 
 SCHEMAS = Path("platform") / "schemas" / "catalog"
@@ -70,6 +73,7 @@ TARGETS = {
     incus_api.EXTRACT: "incus-api",
     **dict.fromkeys(COMPILED, "tools"),
     PRIMITIVES_PAGE: "primitives",
+    policy_page.PAGE: "policy-page",
     BUNDLE_HASH: "bundle",
 }
 # What the extract's directory holds besides the extract: its source and what says so.
@@ -80,7 +84,9 @@ FETCH = (
     "when one of Incus's two files is missing or is not the recorded one: make incus-sources"
     f" INCUS=<path> fetches both at the commit that {incus_api.SOURCE.as_posix()} names"
 )
-Kind = Literal["schemas", "tools", "primitives", "bundle", "golden-images", "incus-api"]
+Kind = Literal[
+    "schemas", "tools", "primitives", "policy-page", "bundle", "golden-images", "incus-api"
+]
 
 
 def catalog_schemas() -> dict[Path, str]:
@@ -120,7 +126,11 @@ def tool_files(root: Path) -> dict[Path, str]:
 
     Returns:
         Each file's path (relative to the repository) and its text: the
-        three JSON files in the form of the schemas, and the page.
+        two files of the policy engine in the form of the schemas, the
+        tools as a model is given them with their keys in the order the
+        compiler gives, which is the order a model is sent them (so that
+        the committed file shows where each property stands), and the
+        page.
 
     Raises:
         ValueError: The registry cannot be loaded (potka-tools'
@@ -131,7 +141,8 @@ def tool_files(root: Path) -> dict[Path, str]:
 
     registry = load_registry(root / REGISTRY)
     return {
-        MODEL_TOOLS: _json(compiled.model_tools(registry)),
+        MODEL_TOOLS: json.dumps(compiled.model_tools(registry), indent=2, ensure_ascii=False)
+        + "\n",
         POLICY_TOOLS: _json(compiled.policy_tools(registry)),
         POLICY_REGISTRY: _json(compiled.policy_registry(registry)),
         TOOLS_PAGE: compiled.documentation(registry),
@@ -177,8 +188,8 @@ def write(root: Path, kind: Kind, infra: Path | None = None, incus: Path | None 
 
     Args:
         root: The working tree.
-        kind: ``schemas``, ``tools``, ``primitives``, ``bundle``,
-            ``golden-images`` or ``incus-api``.
+        kind: ``schemas``, ``tools``, ``primitives``, ``policy-page``,
+            ``bundle``, ``golden-images`` or ``incus-api``.
         infra: The pokus-infrastructure checkout at the pin (for the table).
         incus: The directory with Incus's two files (for the extract).
 
@@ -205,6 +216,11 @@ def write(root: Path, kind: Kind, infra: Path | None = None, incus: Path | None 
             return _write(root, primitives_page())
         except ValueError as exc:
             return Outcome("failed", [f"{PRIMITIVES_PAGE.as_posix()}: {exc}"])
+    if kind == "policy-page":
+        try:
+            return _write(root, {policy_page.PAGE: policy_page.generate(root)})
+        except policy_page.PageError as exc:
+            return Outcome("failed", [f"{policy_page.REGO.as_posix()}: {exc}"])
     if kind == "incus-api":
         if incus is None:
             return Outcome("skipped", [NO_INCUS])
@@ -274,7 +290,7 @@ def extract(root: Path, incus: Path | None = None) -> Outcome:
 
 
 def run(root: Path, infra: Path | None = None) -> Outcome:
-    """Compare the schemas, the compiled files, the two pages and the table with a fresh generation.
+    """Compare the schemas, the compiled files, the pages and the table with a fresh generation.
 
     Args:
         root: The working tree.
@@ -284,7 +300,8 @@ def run(root: Path, infra: Path | None = None) -> Outcome:
         The outcome: failed when a file differs from its fresh generation,
         is missing, cannot be read or generated (the registry's compiled
         files when the registry cannot be loaded, the page of the
-        primitives when it cannot show something of a step), or lies in a generated
+        primitives when it cannot show something of a step, the page of
+        the policy's rules when its annotations cannot make it), or lies in a generated
         directory (the extract's among them) without a generator; skipped
         when nothing failed and the table was not compared for want of a
         checkout. The extract itself is :func:`extract`'s to compare.
@@ -304,6 +321,12 @@ def run(root: Path, infra: Path | None = None) -> Outcome:
         findings.append(f"{PRIMITIVES_PAGE.as_posix()}: {exc}")
         # A page that cannot be written has no fresh generation: it must still be there.
         expected[PRIMITIVES_PAGE] = None
+    try:
+        expected[policy_page.PAGE] = policy_page.generate(root)
+    except policy_page.PageError as exc:
+        findings.append(f"{policy_page.REGO.as_posix()}: {exc}")
+        # Rules whose annotations cannot make the page: the page must still be there.
+        expected[policy_page.PAGE] = None
     try:
         expected.update(bundle_file(root))
     except ValueError as exc:

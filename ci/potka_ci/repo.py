@@ -66,7 +66,8 @@ def git(root: Path, args: Sequence[str]) -> str:
         Standard output.
 
     Raises:
-        GitError: git exited with a non-zero status.
+        GitError: git exited with a non-zero status; the message quotes git's
+            standard error, every line of it, on one line.
     """
     return git_bytes(root, args).decode("utf-8", errors="replace")
 
@@ -82,11 +83,15 @@ def git_bytes(root: Path, args: Sequence[str]) -> bytes:
         Standard output.
 
     Raises:
-        GitError: git exited with a non-zero status.
+        GitError: git exited with a non-zero status; the message quotes git's
+            standard error, every line of it, on one line.
     """
     done = _run(root, args)
     if done.returncode != 0:
-        message = done.stderr.decode("utf-8", errors="replace").strip()
+        # A check prints a finding as one line, and git may refuse in several (a directory
+        # in no repository, where its search stops at a mount point).
+        lines = done.stderr.decode("utf-8", errors="replace").splitlines()
+        message = " ".join(line.strip() for line in lines if line.strip())
         raise GitError(f"git {' '.join(args)}: {message}")
     return done.stdout
 

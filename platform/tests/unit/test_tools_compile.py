@@ -17,10 +17,17 @@ from potka_testing.tools import (
     tool,
 )
 from potka_tools.arguments import META_SCHEMA
-from potka_tools.compile import documentation, model_tools, policy_registry, policy_tools
+from potka_tools.compile import (
+    documentation,
+    function,
+    model_tools,
+    policy_registry,
+    policy_tools,
+)
 from potka_tools.registry import Registry, load_registry
 
 REAL = load_registry()
+REAL_ARGS = {one.name: one.args for one in REAL.tools}
 ENTRIES = (
     restart_service(),
     tail_journal(),
@@ -44,7 +51,7 @@ KEYWORDS = {
     "default",
     "description",
 }
-META = {"action_confidence": 0.9, "rationale": "It is down.", "expected_effect": "It runs."}
+META = {"rationale": "It is down.", "expected_effect": "It runs.", "action_confidence": 9}
 
 
 def names(tools: list[dict[str, Any]]) -> list[str]:
@@ -88,9 +95,13 @@ def test_a_model_s_tool_is_its_name_its_description_and_the_schema_of_its_argume
 
 def test_a_mutating_tool_s_arguments_gain_a_required_meta_and_a_read_only_tool_s_none() -> None:
     restart = parameters(SMALL, "restart_service")
-    assert restart["required"] == ["_meta", "node", "unit"]
+    # After the tool's own arguments, in the properties and in the required names.
+    assert restart["required"] == ["node", "unit", "_meta"]
     assert restart["properties"]["_meta"] == META_SCHEMA
     assert list(restart["properties"]) == ["node", "unit", "_meta"]
+    said_of_itself = restart["properties"]["_meta"]
+    assert list(said_of_itself["properties"])[-1] == said_of_itself["required"][-1]
+    assert said_of_itself["required"][-1] == "action_confidence"
     for one in model_tools(SMALL):
         said = one["function"]
         mutating = said["name"] != "tail_journal"
@@ -101,7 +112,9 @@ def test_a_mutating_tool_s_arguments_gain_a_required_meta_and_a_read_only_tool_s
     call = {"node": "web", "unit": "nginx.service", "_meta": META}
     assert validator.is_valid(call)
     assert not validator.is_valid({"node": "web", "unit": "nginx.service"})
-    assert not validator.is_valid({**call, "_meta": {**META, "action_confidence": 1.5}})
+    assert not validator.is_valid({**call, "_meta": {**META, "action_confidence": 0.5}})
+    assert not validator.is_valid({**call, "_meta": {**META, "action_confidence": 10}})
+    assert not validator.is_valid({**call, "_meta": {**META, "action_confidence": "9"}})
     assert not validator.is_valid({**call, "_meta": {**META, "more": 1}})
     # Each tool has its own copy: a change to one reaches no other and not the next call.
     restart["properties"]["_meta"]["properties"].clear()
@@ -112,7 +125,11 @@ def test_a_mutating_tool_s_arguments_gain_a_required_meta_and_a_read_only_tool_s
 
 def test_a_forbidden_tool_and_a_name_the_registry_has_not_are_never_given() -> None:
     assert "reboot" not in names(model_tools(SMALL))
-    assert SMALL.tool("reboot") is not None
+    forbidden = SMALL.tool("reboot")
+    assert forbidden is not None
+    # Not as one tool either, whoever asks for it.
+    with pytest.raises(ValueError, match=r"^not a tool a model may be given: 'reboot'$"):
+        function(forbidden)
     for asked in (["reboot"], ["tail_journal", "no_such_tool"], ["Tail_Journal"], [""]):
         with pytest.raises(ValueError, match=r"^not a tool a model may be given: "):
             model_tools(SMALL, asked)
@@ -166,6 +183,27 @@ def test_the_release_s_tools_say_nothing_but_what_a_model_is_given() -> None:
         mutating = "_meta" in schema["properties"]
         assert mutating == written.mutating
         assert set(schema["properties"]) == set(written.args) | ({"_meta"} if mutating else set())
+
+
+def test_each_mutating_tool_of_the_release_asks_for_the_confidence_last() -> None:
+    given = [one["function"] for one in model_tools(REAL)]
+    mutating = [said for said in given if "_meta" in said["parameters"]["properties"]]
+    assert len(mutating) == 12
+    for said in mutating:
+        schema = said["parameters"]
+        own = sorted(REAL_ARGS[said["name"]])
+        # The tool's own arguments by name, then ``_meta``: in both lists.
+        assert list(schema["properties"]) == [*own, "_meta"], said["name"]
+        assert schema["required"][-1] == "_meta", said["name"]
+        assert set(schema["required"]) <= set(schema["properties"])
+        said_of_itself = schema["properties"]["_meta"]
+        order = ["rationale", "expected_effect", "action_confidence"]
+        assert list(said_of_itself["properties"]) == said_of_itself["required"] == order
+        assert said_of_itself["properties"]["action_confidence"]["type"] == "integer"
+        assert (
+            said_of_itself["properties"]["action_confidence"]["minimum"],
+            said_of_itself["properties"]["action_confidence"]["maximum"],
+        ) == (0, 9)
 
 
 def test_the_policy_engine_is_told_of_every_tool_and_of_the_registry() -> None:

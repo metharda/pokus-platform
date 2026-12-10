@@ -41,6 +41,7 @@ from potka_primitives.base import (
 )
 from potka_primitives.context import Node, Ran, Targets
 from potka_primitives.errors import Refusal
+from potka_primitives.files import REALPATH, placed
 from potka_primitives.values import AbsolutePath, Percent, below
 
 MEBIBYTE: Final = 1024**2
@@ -143,9 +144,12 @@ class FillParams(Params):
 
 
 class _Fill[P: FillParams](Primitive[P]):
-    """Fill the root disk to a percentage of its configured size with one allocated file."""
+    """Fill the root disk to a percentage of its configured size with one allocated file.
 
-    requires = Requires((FINDMNT, FALLOCATE))
+    The file is made where `potka_primitives.files.placed` puts it.
+    """
+
+    requires = Requires((REALPATH, FINDMNT, FALLOCATE))
     reports = frozenset({"size_bytes", "target_bytes", "usage_bytes", "steps", "stopped_by"})
     # What stopped the allocation: the file reached its whole length, or the disk was full.
     words = frozenset({"length", *FULL.values()})
@@ -163,7 +167,7 @@ class _Fill[P: FillParams](Primitive[P]):
 
     def _suited(self, node: Node, params: P) -> None:
         measured(node)
-        on_root_disk(node, posixpath.dirname(params.path))
+        on_root_disk(node, posixpath.dirname(placed(node, params.path)))
 
     def _missing(self, node: Node, params: P) -> tuple[int, int]:
         """The root disk's size, and the bytes still to take to reach the target."""
@@ -171,7 +175,9 @@ class _Fill[P: FillParams](Primitive[P]):
         return size, share(size, params.percent) - used
 
     def _ready(self, node: Node, params: P) -> None:
-        if node.exists(params.path):
+        # A node whose disk cannot be measured is refused for that first, as it was.
+        measured(node)
+        if node.exists(placed(node, params.path)):
             raise Refusal("file_exists")
         if self._missing(node, params)[1] <= 0:
             raise Refusal("already_in_that_state")
@@ -180,11 +186,12 @@ class _Fill[P: FillParams](Primitive[P]):
         size, missing = self._missing(node, params)
         if missing <= 0:
             raise Refusal("already_in_that_state")
+        place = placed(node, params.path)
         step = max(-(-missing // STEPS), SMALLEST)
         length, steps, stopped = 0, 0, "length"
         while length < missing:
             length = min(length + step, missing)
-            ran = node.run(["fallocate", f"--length={length}", "--", params.path])
+            ran = node.run(["fallocate", f"--length={length}", "--", place])
             steps += 1
             if ran.exit_code != 0:
                 error = full(ran)
@@ -203,10 +210,14 @@ class _Fill[P: FillParams](Primitive[P]):
 
 
 class DiskFill(_Fill[FillParams]):
-    """``disk.fill``: fill a node's root disk."""
+    """``disk.fill``: fill a node's root disk.
+
+    The file is made only at a path of the node's fault write paths or below
+    one, as the node resolves its directory.
+    """
 
     name = "disk.fill"
-    version = 1
+    version = 2
     Params = FillParams
 
 
@@ -225,12 +236,16 @@ class PgFillParams(FillParams):
 
 
 class PgFillDisk(_Fill[PgFillParams]):
-    """``pg.fill_disk``: fill the root disk from where PostgreSQL keeps its data."""
+    """``pg.fill_disk``: fill the root disk from where PostgreSQL keeps its data.
+
+    The file is made only at a path of the node's fault write paths or below
+    one, as the node resolves its directory.
+    """
 
     name = "pg.fill_disk"
-    version = 1
+    version = 2
     Params = PgFillParams
-    requires = Requires((FINDMNT, FALLOCATE), service="postgresql")
+    requires = Requires((REALPATH, FINDMNT, FALLOCATE), service="postgresql")
 
 
 class InodeParams(Params):
@@ -245,12 +260,16 @@ class InodeParams(Params):
 
 
 class InodeExhaust(Primitive[InodeParams]):
-    """``disk.inode_exhaust``: use up the inodes of a node's root file system with empty files."""
+    """``disk.inode_exhaust``: use up the inodes of a node's root file system with empty files.
+
+    The directory is made only at a path of the node's fault write paths or
+    below one, as the node resolves the directory above it.
+    """
 
     name = "disk.inode_exhaust"
-    version = 1
+    version = 2
     Params = InodeParams
-    requires = Requires((FINDMNT, STAT, MKDIR, TOUCH))
+    requires = Requires((REALPATH, FINDMNT, STAT, MKDIR, TOUCH))
     reports = frozenset({"inodes_total", "inodes_used", "stopped_by"})
     # What stopped the files: their count was reached, or the file system was full.
     words = frozenset({"count", *FULL.values()})
@@ -267,41 +286,43 @@ class InodeExhaust(Primitive[InodeParams]):
         return Effects(files=(params.path,))
 
     def _suited(self, node: Node, params: InodeParams) -> None:
-        above = posixpath.dirname(params.path)
+        above = posixpath.dirname(placed(node, params.path))
         on_root_disk(node, above)
         inodes(node, above)
 
-    def _missing(self, node: Node, params: InodeParams) -> int:
+    def _missing(self, node: Node, place: str, params: InodeParams) -> int:
         """The files to make: what is missing to the target, less the directory itself."""
-        total, used = inodes(node, posixpath.dirname(params.path))
+        total, used = inodes(node, posixpath.dirname(place))
         return share(total, params.percent) - used - 1
 
     def _ready(self, node: Node, params: InodeParams) -> None:
-        if node.exists(params.path):
+        place = placed(node, params.path)
+        if node.exists(place):
             raise Refusal("file_exists")
-        missing = self._missing(node, params)
+        missing = self._missing(node, place, params)
         if missing <= 0:
             raise Refusal("already_in_that_state")
         if missing > MOST_FILES:
             raise Refusal("too_many_inodes")
 
     def _apply(self, node: Node, params: InodeParams) -> Facts:
-        missing = self._missing(node, params)
+        place = placed(node, params.path)
+        missing = self._missing(node, place, params)
         if not 0 < missing <= MOST_FILES:
             raise Refusal("already_in_that_state" if missing <= 0 else "too_many_inodes")
-        node.run(["mkdir", "--", params.path]).expect(0)
+        node.run(["mkdir", "--", place]).expect(0)
         stopped = "count"
         for first in range(1, missing + 1, BATCH):
             last = min(first + BATCH, missing + 1)
             names = [f"{params.prefix}{number:07d}" for number in range(first, last)]
-            ran = node.run(["touch", "--", *names], cwd=params.path)
+            ran = node.run(["touch", "--", *names], cwd=place)
             if ran.exit_code != 0:
                 error = full(ran)
                 if error is None:
                     raise Refusal("command_failed", program="touch", status=ran.exit_code)
                 stopped = error
                 break
-        total, used = inodes(node, posixpath.dirname(params.path))
+        total, used = inodes(node, posixpath.dirname(place))
         return {"inodes_total": total, "inodes_used": used, "stopped_by": stopped}
 
 

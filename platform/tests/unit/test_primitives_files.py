@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import posixpath
 from typing import Any
 
 import pytest
+from potka_core import places
 from potka_incus.fake import FakeIncus
 from potka_primitives import files, library
 from potka_primitives.base import Effects, Requires
@@ -22,8 +24,11 @@ PATH = f"/etc/{MARK}.conf"
 STAT = ("stat", "--format=%a:%u:%g:%F", "--")
 
 
-def lab(*programs: str) -> tuple[FakeIncus, Targets]:
-    fake, targets = run(programs=programs or ("chmod", "chown", "stat"))
+def lab(*programs: str, writable: tuple[str, ...] = ("/etc", "/srv")) -> tuple[FakeIncus, Targets]:
+    """A node with the programs, on which a fault may write the paths WRITABLE."""
+    fake, targets = run(
+        programs=programs or ("chmod", "chown", "realpath", "stat"), writable={"web": writable}
+    )
     Files(inside(fake, "web"))
     return fake, targets
 
@@ -35,7 +40,15 @@ def refused(error: Any, reason: str) -> None:
 
 
 def ran(fake: FakeIncus) -> list[tuple[str, ...]]:
-    return [asked.argv for asked in inside(fake, "web").executions]
+    """The commands that ran, the questions about a path aside (`resolved`)."""
+    return [one.argv for one in inside(fake, "web").executions if one.argv[0] != "realpath"]
+
+
+def resolved(fake: FakeIncus) -> list[str]:
+    """The paths the node was asked to resolve, in their order."""
+    asked = [one.argv for one in inside(fake, "web").executions if one.argv[0] == "realpath"]
+    assert all(argv[:3] == ("realpath", "-e", "--") and len(argv) == 4 for argv in asked)
+    return [argv[3] for argv in asked]
 
 
 def write(**more: Any) -> Any:
@@ -44,10 +57,14 @@ def write(**more: Any) -> Any:
 
 def test_the_library_has_the_three_file_faults() -> None:
     assert {"file.write", "file.mutate", "permissions.break"} <= set(library.PRIMITIVES)
-    assert FileWrite.requires == Requires((files.CHMOD, files.CHOWN))
-    assert FileMutate.requires == Requires()
-    assert PermissionsBreak.requires == Requires((files.STAT, files.CHMOD, files.CHOWN))
-    assert {files.CHMOD.package, files.CHOWN.package, files.STAT.package} == {"coreutils"}
+    assert FileWrite.requires == Requires((files.REALPATH, files.CHMOD, files.CHOWN))
+    assert FileMutate.requires == Requires((files.REALPATH,))
+    assert PermissionsBreak.requires == Requires(
+        (files.REALPATH, files.STAT, files.CHMOD, files.CHOWN)
+    )
+    programs = (files.CHMOD, files.CHOWN, files.REALPATH, files.STAT)
+    assert {program.package for program in programs} == {"coreutils"}
+    assert (FileWrite.version, FileMutate.version, PermissionsBreak.version) == (2, 2, 2)
 
 
 def test_a_new_file_is_written_with_its_owner_and_mode_by_the_files_call() -> None:
@@ -67,6 +84,8 @@ def test_a_new_file_is_written_with_its_owner_and_mode_by_the_files_call() -> No
         0o640,
     )
     assert ran(fake) == [] and set(within.nodes) - set(held[0]) == {PATH}
+    # The file's directory is resolved in the node before the node is read, each time.
+    assert resolved(fake) == ["/etc", "/etc"]
     assert primitive.side_effects(params) == Effects(files=(PATH,))
     # Without them a new file is root's and 644.
     fake, targets = lab()
@@ -137,26 +156,178 @@ def test_a_write_that_changes_nothing_or_has_no_place_is_refused() -> None:
     assert ran(fake) == []
 
 
-def test_a_file_in_a_directory_that_is_a_link_is_not_written_through_the_link() -> None:
+def test_a_file_in_a_directory_that_is_a_link_to_nothing_is_not_found() -> None:
+    fake, targets = lab()
+    within = inside(fake, "web")
+    within.link(f"/etc/{MARK}-gone", "/etc/nothing-there")
+    path = f"/etc/{MARK}-gone/file"
+    held = state(fake, "web")
+    edit = mutate({"edit": "delete_line", "line": "a"}, path=path)
+    for primitive, params in ((FileWrite(), write(path=path)), (FileMutate(), edit)):
+        for call, raised in ((primitive.ready, SetupRefused), (primitive.apply, FaultFailed)):
+            with pytest.raises(raised) as gone:
+                call(targets, params)
+            refused(gone.value, "file_not_found")
+    assert state(fake, "web") == held and ran(fake) == []
+    assert resolved(fake) == [f"/etc/{MARK}-gone"] * 4
+
+
+def test_a_file_in_a_directory_that_is_a_link_is_written_where_the_link_leads() -> None:
     fake, targets = lab()
     within = inside(fake, "web")
     within.mkdir("/srv/real")
+    within.mkdir("/srv/real/deeper")
     within.link(f"/etc/{MARK}", "/srv/real")
-    within.link(f"/etc/{MARK}-gone", "/srv/nothing-there")
-    primitive = FileWrite()
-    for directory in (f"/etc/{MARK}", f"/etc/{MARK}-gone"):
-        params = write(path=f"{directory}/file")
-        with pytest.raises(SetupRefused) as linked:
-            primitive.ready(targets, params)
-        refused(linked.value, "not_a_regular_file")
-        with pytest.raises(FaultFailed) as late:
-            primitive.apply(targets, params)
-        refused(late.value, "not_a_regular_file")
-    assert "/srv/real/file" not in within.nodes
-    # Named by where it leads, the same file is written.
-    primitive.ready(targets, write(path="/srv/real/file"))
-    primitive.apply(targets, write(path="/srv/real/file"))
-    assert "/srv/real/file" in within.nodes
+    within.link("/srv/real/again", "deeper")
+    primitive, params = FileWrite(), write(path=f"/etc/{MARK}/again/file", uid=33)
+    held = state(fake, "web")
+    primitive.ready(targets, params)
+    assert state(fake, "web") == held
+    primitive.apply(targets, params)
+    # Written at the place the directory resolves to, and nowhere else; the links stay.
+    made = within.nodes["/srv/real/deeper/file"]
+    assert (made.kind, made.content, made.uid) == ("file", f"a = {MARK}\n".encode(), 33)
+    assert set(within.nodes) - set(held[0]) == {"/srv/real/deeper/file"}
+    assert resolved(fake) == [f"/etc/{MARK}/again"] * 2
+    # A file that is there is rewritten, and its owner and mode are set, at that place.
+    primitive.apply(targets, write(path=f"/etc/{MARK}/again/file", content="new\n", mode="600"))
+    assert (made.content, made.mode) == (b"new\n", 0o600)
+    assert ran(fake) == [("chmod", "--", "600", "/srv/real/deeper/file")]
+    edit = mutate({"edit": "replace_line", "line": "new", "replacement": "newer"}, path=params.path)
+    FileMutate().ready(targets, edit)
+    assert FileMutate().apply(targets, edit) == {"bytes": 6, "edits": 1}
+    assert made.content == b"newer\n"
+
+
+OUTSIDE = "/opt/outside"
+
+
+def links_out(within: Any) -> dict[str, str]:
+    """Links in a declared directory that lead out of the declared paths; each path's place."""
+    within.mkdir("/opt")
+    within.mkdir(OUTSIDE)
+    within.mkdir(f"{OUTSIDE}/deeper")
+    within.mkdir("/srv/real")
+    within.write(f"{OUTSIDE}/file", b"kept\n")
+    within.write(f"{OUTSIDE}/deeper/file", b"kept\n")
+    within.link(f"/etc/{MARK}", OUTSIDE)
+    within.link("/srv/real/up", "../..")
+    within.link("/srv/real/first", "second")
+    within.link("/srv/real/second", f"/etc/{MARK}/deeper")
+    return {
+        f"/etc/{MARK}/file": f"{OUTSIDE}/file",
+        f"/etc/{MARK}/new": f"{OUTSIDE}/new",
+        f"/etc/{MARK}/deeper/file": f"{OUTSIDE}/deeper/file",
+        "/srv/real/up/opt/outside/file": f"{OUTSIDE}/file",
+        "/srv/real/first/file": f"{OUTSIDE}/deeper/file",
+        "/srv/real/up/new": "/new",
+    }
+
+
+def test_a_path_that_leaves_the_declared_paths_through_a_link_is_refused() -> None:
+    fake, targets = lab()
+    within = inside(fake, "web")
+    places = links_out(within)
+    held, before = state(fake, "web"), len(fake.asked)
+    for path in places:
+        edit = mutate({"edit": "replace_line", "line": "kept", "replacement": MARK}, path=path)
+        for primitive, params in ((FileWrite(), write(path=path)), (FileMutate(), edit)):
+            for call, raised in ((primitive.ready, SetupRefused), (primitive.apply, FaultFailed)):
+                with pytest.raises(raised) as out:
+                    call(targets, params)
+                refused(out.value, "path_not_declared")
+    # Nothing was written, no file or directory was asked for, and no other command ran.
+    assert state(fake, "web") == held and ran(fake) == []
+    # Each call asked once, for the directory of its path as it was given.
+    assert resolved(fake) == [posixpath.dirname(path) for path in places for _ in range(4)]
+    assert [asked for asked in fake.asked[before:] if asked.path.endswith("/files")] == []
+    # Where the same places are declared, the same paths are written.
+    fake, targets = lab(writable=("/etc", "/srv", OUTSIDE, "/new"))
+    within = inside(fake, "web")
+    for path, place in links_out(within).items():
+        FileWrite().apply(targets, write(path=path, content=f"{path}\n"))
+        assert within.nodes[place].content == f"{path}\n".encode(), path
+
+
+@pytest.mark.parametrize(
+    ("writable", "written", "refusals"),
+    [
+        ((), [], [PATH, "/srv/file", "/opt/file"]),
+        ((PATH,), [PATH], [f"{PATH}.old", f"/etc/{MARK}", "/etc/other", "/srv/file"]),
+        (("/etc",), [PATH, "/etc/other"], ["/srv/file", "/etcetera/file", "/opt/file"]),
+        (("/srv/real",), ["/srv/real/file"], ["/srv/file", "/srv/really", "/srv/real.conf", PATH]),
+        (("/opt/file", "/srv"), ["/opt/file", "/srv/file", "/srv/real/file"], [PATH, "/opt/files"]),
+    ],
+)
+def test_a_fault_writes_a_declared_path_or_below_one_and_nowhere_else(
+    writable: tuple[str, ...], written: list[str], refusals: list[str]
+) -> None:
+    fake, targets = lab(writable=writable)
+    within = inside(fake, "web")
+    for directory in ("/opt", "/srv/real", "/etcetera"):
+        within.mkdir(directory)
+    assert targets.node("web").writable == writable and targets.node("db").writable == ()
+    held = state(fake, "web")
+    for path in refusals:
+        edit = mutate({"edit": "delete_line", "line": "a"}, path=path)
+        for primitive, params in ((FileWrite(), write(path=path)), (FileMutate(), edit)):
+            for call, raised in ((primitive.ready, SetupRefused), (primitive.apply, FaultFailed)):
+                with pytest.raises(raised) as out:
+                    call(targets, params)
+                refused(out.value, "path_not_declared")
+    assert state(fake, "web") == held
+    for path in written:
+        FileWrite().ready(targets, write(path=path))
+        FileWrite().apply(targets, write(path=path))
+        assert within.nodes[path].content == f"a = {MARK}\n".encode()
+
+
+def test_a_run_whose_caller_declares_no_path_is_written_nowhere() -> None:
+    fake, targets = run(programs=("chmod", "chown", "realpath"))
+    assert targets.node("web").writable == ()
+    held = state(fake, "web")
+    for call, raised in ((FileWrite().ready, SetupRefused), (FileWrite().apply, FaultFailed)):
+        with pytest.raises(raised) as out:
+            call(targets, write())
+        refused(out.value, "path_not_declared")
+    assert state(fake, "web") == held
+
+
+@pytest.mark.parametrize(
+    "place", ["/etc/cron.d", "/etc/systemd/system", "/proc/sys", "/dev", "/sys"]
+)
+def test_a_place_that_is_never_written_is_refused_where_a_link_leads_to_it(place: str) -> None:
+    # Declared by a description's error: the place itself, and a directory with a link to it.
+    fake, targets = lab(writable=("/etc", "/srv", "/proc", "/dev", "/sys"))
+    within = inside(fake, "web")
+    for directory in ("/etc/systemd", "/proc", "/dev", "/sys", place):
+        if directory not in within.nodes:
+            within.mkdir(directory)
+    within.link(f"/srv/{MARK}", place)
+    within.write(f"{place}/file", b"kept\n")
+    held = state(fake, "web")
+    for name in ("file", "new"):
+        path = f"/srv/{MARK}/{name}"
+        edit = mutate({"edit": "replace_line", "line": "kept", "replacement": MARK}, path=path)
+        for primitive, params in ((FileWrite(), write(path=path)), (FileMutate(), edit)):
+            for call, raised in ((primitive.ready, SetupRefused), (primitive.apply, FaultFailed)):
+                with pytest.raises(raised) as out:
+                    call(targets, params)
+                refused(out.value, "path_refused")
+    assert state(fake, "web") == held and ran(fake) == []
+    assert resolved(fake) == [f"/srv/{MARK}"] * 8
+
+
+def test_a_missing_question_s_program_is_found_before_anything_is_made() -> None:
+    _, targets = lab("chmod", "chown")
+    for primitive, params in (
+        (FileWrite(), write()),
+        (FileMutate(), mutate({"edit": "delete_line", "line": "a"})),
+    ):
+        with pytest.raises(SetupRefused) as missing:
+            primitive.check(targets, params)
+        refused(missing.value, "tool_missing")
+        assert missing.value.program == "realpath"
 
 
 @pytest.mark.parametrize("mode", [0o755, 0o744, 0o610, 0o601, 0o100])
@@ -202,7 +373,7 @@ def test_a_file_that_can_be_run_is_not_rewritten(mode: int) -> None:
     ],
 )
 def test_no_file_is_written_where_files_are_run_by_themselves(path: str) -> None:
-    assert any(below(path, place) for place in files.COMMAND_PLACES)
+    assert any(below(path, place) for place in places.COMMAND_PLACES)
     with pytest.raises(ValidationError) as written:
         write(path=path)
     assert "zq" not in str(written.value)
@@ -213,8 +384,8 @@ def test_no_file_is_written_where_files_are_run_by_themselves(path: str) -> None
 
 
 def test_the_places_where_files_are_run_are_a_list_of_whole_names() -> None:
-    assert sorted(files.COMMAND_PLACES) == list(files.COMMAND_PLACES)
-    assert len(set(files.COMMAND_PLACES)) == len(files.COMMAND_PLACES) == 21
+    assert sorted(places.COMMAND_PLACES) == list(places.COMMAND_PLACES)
+    assert len(set(places.COMMAND_PLACES)) == len(places.COMMAND_PLACES) == 21
     for path in ("/etc/cron.deny", "/etc/crontab.old", "/etc/profiles", "/etc/systemd-x/a"):
         assert write(path=path).path == path
         assert mutate({"edit": "delete_line", "line": "a"}, path=path).path == path
@@ -343,6 +514,7 @@ def test_a_file_is_edited_in_place_and_keeps_its_owner_and_mode() -> None:
     kept = within.nodes[PATH]
     assert (kept.content, kept.uid, kept.gid, kept.mode) == (result, 7, 8, 0o640)
     assert ran(fake) == [] and set(within.nodes) == set(held[0])
+    assert resolved(fake) == ["/etc", "/etc"]
     assert primitive.side_effects(params) == Effects(files=(PATH,))
     # The same edit again changes nothing: the fault is in place.
     for call, raised in ((primitive.ready, SetupRefused), (primitive.apply, FaultFailed)):

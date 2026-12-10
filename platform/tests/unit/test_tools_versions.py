@@ -32,8 +32,8 @@ from typing import Any
 
 import pytest
 from potka_core.canonical import canonical_json
-from potka_tools.arguments import META, META_SCHEMA, argument_schema
-from potka_tools.compile import model_tools
+from potka_tools.arguments import argument_schema
+from potka_tools.compile import function, model_tools
 from potka_tools.registry import FORBIDDEN, Exec, Registry, Tool, load_registry
 
 PLATFORM = Path(__file__).resolve().parents[2]
@@ -48,18 +48,34 @@ def _hash(value: Any) -> str:
     return hashlib.sha256(canonical_json(value)).hexdigest()
 
 
+def _sent(said: Any) -> str:
+    """The hash of what a model is sent of a tool, its keys in the order they are sent.
+
+    Not the canonical form, whose keys are sorted: where a property stands is part of
+    what a model sees.
+    """
+    text = json.dumps(said, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def seen(tool: Tool) -> str:
     """The hash of what a model sees of TOOL: its name, its description, its arguments' schema.
 
-    A forbidden tool is given to no model; its name, its description and
-    the schema its arguments would have are hashed all the same, since the
-    documentation shows them.
+    Each in the order a model is sent it, the properties and the required
+    names too. A forbidden tool is given to no model; its name, its
+    description and the schema its arguments would have are hashed all the
+    same, since the documentation shows them.
     """
-    parameters = argument_schema(tool)
-    if tool.mutating and tool.risk != FORBIDDEN:
-        parameters["properties"][META] = copy.deepcopy(dict(META_SCHEMA))
-        parameters["required"] = [META, *parameters["required"]]
-    return _hash({"name": tool.name, "description": tool.description, "parameters": parameters})
+    if tool.risk == FORBIDDEN:
+        said = {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": argument_schema(tool),
+        }
+    else:
+        # The compiler's own function, so that what is pinned is what a model is given.
+        said = function(tool)["function"]
+    return _sent(said)
 
 
 def does(tool: Tool) -> str:
@@ -223,25 +239,42 @@ def test_a_version_alone_changes_neither_hash() -> None:
 def test_a_mutating_tools_statement_is_part_of_what_a_model_sees() -> None:
     tool = _tool("restart_service")
     given = model_tools(REGISTRY, [tool.name])[0]["function"]
-    assert seen(tool) == _hash(
-        {
-            "name": given["name"],
-            "description": given["description"],
-            "parameters": given["parameters"],
-        }
-    )
+    assert "_meta" in given["parameters"]["properties"]
+    assert seen(tool) == _sent(given)
+    without = copy.deepcopy(given)
+    del without["parameters"]["properties"]["_meta"]
+    assert _sent(without) != seen(tool)
 
 
 def test_every_tool_a_model_is_given_is_hashed_as_it_is_given() -> None:
     for given in model_tools(REGISTRY):
-        function = given["function"]
-        assert seen(_tool(function["name"])) == _hash(
-            {
-                "name": function["name"],
-                "description": function["description"],
-                "parameters": function["parameters"],
-            }
-        )
+        assert list(given["function"]) == ["name", "description", "parameters"]
+        assert seen(_tool(given["function"]["name"])) == _sent(given["function"])
+
+
+def test_where_a_property_stands_is_part_of_what_a_model_sees() -> None:
+    tool = _tool("restart_service")
+    given = model_tools(REGISTRY, [tool.name])[0]["function"]
+    # The same properties in another order: equal as a mapping, and another hash.
+    moved = copy.deepcopy(given)
+    properties = moved["parameters"]["properties"]
+    moved["parameters"]["properties"] = dict(reversed(list(properties.items())))
+    assert moved == given
+    assert _sent(moved) != seen(tool)
+    # Within ``_meta``, the confidence first instead of last.
+    first = copy.deepcopy(given)
+    stated = first["parameters"]["properties"]["_meta"]["properties"]
+    first["parameters"]["properties"]["_meta"]["properties"] = {
+        "action_confidence": stated["action_confidence"],
+        "rationale": stated["rationale"],
+        "expected_effect": stated["expected_effect"],
+    }
+    assert first == given
+    assert _sent(first) != seen(tool)
+    # And the required names.
+    required = copy.deepcopy(given)
+    required["parameters"]["required"].reverse()
+    assert _sent(required) != seen(tool)
 
 
 def test_the_kept_file_is_what_this_module_writes() -> None:

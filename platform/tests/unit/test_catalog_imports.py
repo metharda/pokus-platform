@@ -22,7 +22,7 @@ PACKAGES = Path(__file__).resolve().parents[2] / "packages"
 ENTRY_POINTS = ("potka_gateway.main", "potka_executor.main", "potka_agent.main")
 # Packages that such a service uses: no module of one may reach catalog code, whoever
 # imports it and whenever.
-LIBRARIES = ("potka_tools",)
+LIBRARIES = ("potka_tools", "potka_incus", "potka_db")
 CATALOG = "potka_core.catalog"
 # The library of faults and probes: it reaches no catalog code either, and none of the
 # three services reaches it, so that the path of a fault and an agent's path never meet.
@@ -66,7 +66,9 @@ def imported(name: str, source: Path, known: dict[str, Path]) -> set[str]:
 def reachable(entry: str, known: dict[str, Path]) -> set[str]:
     """Every known module the entry point imports, directly or through others."""
     seen: set[str] = set()
-    queue = [entry, *(".".join(entry.split(".")[:end]) for end in range(1, entry.count(".") + 1))]
+    above = (".".join(entry.split(".")[:end]) for end in range(1, entry.count(".") + 1))
+    # A directory above a module that is no package has no source that could import.
+    queue = [entry, *(name for name in above if name in known)]
     while queue:
         name = queue.pop()
         if name in seen:

@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 import pytest
 from potka_incus import client as incus
-from potka_incus.inside import Ended, Execution, Inside
+from potka_incus.inside import REALPATH_SAYS, Ended, Execution, Inside
 from potka_primitives import context
 from potka_primitives.context import Node, Ran, Targets
 from potka_primitives.errors import (
@@ -382,6 +382,8 @@ def test_every_kind_of_the_client_s_errors_has_a_reason() -> None:
         incus.OperationFailed("x", {}): "operation_failed",
         incus.OutputLost("x", 500, 0): "output_lost",
         incus.IncusError("x", 500): "incus_error",
+        # Only a capped command ends so, and nothing here runs one.
+        incus.Unsettled("x"): "incus_error",
         ValueError("x"): "not_sent",
         TypeError("x"): "not_sent",
     }
@@ -525,6 +527,150 @@ def test_a_run_s_nodes_are_named_by_alias() -> None:
     assert isinstance(with_probe.probe_client(), Node)
     inside(fake, "db").on(["true"], 0)
     assert with_probe.probe_client().run(["true"]).exit_code == 0
+
+
+def test_a_run_s_nodes_know_what_a_fault_may_write_on_them_and_no_more() -> None:
+    fake, targets = run()
+    assert (targets.node("web").writable, targets.node("db").writable) == ((), ())
+    bench = fake.client("bench")
+    declared = Targets(bench, dict(INSTANCES), writable={"web": ["/etc/app", "/srv"]})
+    assert declared.node("web").writable == ("/etc/app", "/srv")
+    assert declared.node("db").writable == ()
+    assert Targets(bench, dict(INSTANCES), writable={}).node("web").writable == ()
+    # The probe client is no node: nothing is declared for it.
+    with_probe = Targets(bench, {"web": WEB}, INSTANCES["db"], writable={"web": ("/srv",)})
+    assert with_probe.probe_client().writable == ()
+    for alias in ("db", "probe-client", "zqalias"):
+        with pytest.raises(UnknownNode) as unknown:
+            Targets(bench, {"web": WEB}, INSTANCES["db"], writable={"web": (), alias: ("/srv",)})
+        assert (str(unknown.value), unknown.value.alias) == ("unknown_node", alias)
+
+
+@pytest.mark.parametrize(
+    "writable",
+    [
+        "/srv",
+        "",
+        ["/"],
+        [""],
+        ["//"],
+        ["srv"],
+        ["/srv/"],
+        ["/srv/../etc"],
+        ["/srv/./x"],
+        ["//srv"],
+        ["/srv\n"],
+        [b"/srv"],
+        ["/srv", "/"],
+    ],
+)
+def test_a_declared_path_is_absolute_and_normal_and_never_the_root(writable: Any) -> None:
+    fake, _ = run()
+    bench = fake.client("bench")
+    with pytest.raises(ValueError, match="a declared path") as refused:
+        Targets(bench, dict(INSTANCES), writable={"web": writable})
+    assert "srv" not in str(refused.value)
+    with pytest.raises(ValueError, match="a declared path"):
+        Node(bench, "web", WEB, writable)
+
+
+def resolving() -> tuple[Inside, Node]:
+    """A node with links: to a directory, to a file, to nothing, and in a circle."""
+    fake, targets = run(programs=("realpath",))
+    web = inside(fake, "web")
+    web.mkdir("/srv/real")
+    web.write("/srv/real/file", b"x\n")
+    web.link("/etc/zq-secret-place", "/srv/real")
+    web.link("/srv/real/again", "file")
+    web.link("/srv/real/gone", "nothing-there")
+    web.link("/srv/real/round", "about")
+    web.link("/srv/real/about", "round")
+    return web, targets.node("web")
+
+
+def test_a_node_resolves_a_path_with_one_command_and_follows_every_link() -> None:
+    web, node = resolving()
+    assert node.resolved("/etc/zq-secret-place") == "/srv/real"
+    assert node.resolved("/etc/zq-secret-place/again") == "/srv/real/file"
+    assert node.resolved("/srv/real") == "/srv/real"
+    assert (node.resolved("/"), node.resolved("/bin")) == ("/", "/usr/bin")
+    asked = [one.argv for one in web.executions]
+    assert asked[:2] == [
+        ("realpath", "-e", "--", "/etc/zq-secret-place"),
+        ("realpath", "-e", "--", "/etc/zq-secret-place/again"),
+    ]
+    # Each question is one command, run as root with the library's environment.
+    assert len(asked) == 5
+    assert {(dict(one.environment) == context.ENVIRONMENT, one.user) for one in web.executions} == {
+        (True, 0)
+    }
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/etc/nothing-there",
+        "/etc/nothing-there/deeper",
+        "/srv/real/file/deeper",
+        "/srv/real/gone",
+        "/srv/real/gone/deeper",
+        "/srv/real/round",
+        "/etc/zq-secret-place/round/deeper",
+    ],
+)
+def test_a_path_the_node_cannot_resolve_is_not_found(path: str) -> None:
+    _, node = resolving()
+    with pytest.raises(Refusal) as refused:
+        node.resolved(path)
+    assert (clean(refused.value), refused.value.alias) == ("file_not_found", "web")
+
+
+def test_the_three_ends_of_a_path_that_cannot_be_resolved_are_the_program_s() -> None:
+    assert set(context.CANNOT_RESOLVE) == {
+        f": {said}\n".encode() for said in REALPATH_SAYS.values()
+    }
+    assert len(context.CANNOT_RESOLVE) == 3
+
+
+@pytest.mark.parametrize(
+    ("ended", "reason"),
+    [
+        (Ended(0, b"relative\n"), "unexpected_output"),
+        (Ended(0, b""), "unexpected_output"),
+        (Ended(0, b"\n"), "unexpected_output"),
+        (Ended(0, b"/srv/real"), "unexpected_output"),
+        (Ended(0, b"/srv/real\n/etc\n"), "unexpected_output"),
+        (Ended(0, b"/srv\n/real"), "unexpected_output"),
+        (Ended(0, b"/srv/real\n\n"), "unexpected_output"),
+        (Ended(0, b"\n/srv/real\n"), "unexpected_output"),
+        # Absolute, but not in its normal form: no answer the program gives.
+        (Ended(0, b"/srv/../etc\n"), "unexpected_output"),
+        (Ended(0, b"/srv/./real\n"), "unexpected_output"),
+        (Ended(0, b"/srv//real\n"), "unexpected_output"),
+        (Ended(0, b"/srv/real/\n"), "unexpected_output"),
+        (Ended(0, b"//srv/real\n"), "unexpected_output"),
+        (Ended(0, b"/srv/\xff\n"), "unexpected_output"),
+        (Ended(2, b"", b"realpath: /x: No such file or directory\n"), "command_failed"),
+        (Ended(1, b"", b"realpath: invalid option -- 'e'\n"), "command_failed"),
+        (Ended(1, b"", b""), "command_failed"),
+        (Ended(1, b"", b"realpath: /x: No such file or directory"), "command_failed"),
+        (Ended(1, b"", b"realpath: /x: Permission denied\n"), "command_failed"),
+        (Ended(1, b"/srv\n", b"realpath: /x: No such file or directory\n"), "command_failed"),
+        (Ended(1, b"", b"realpath: /x: No such file or directory\n"), "file_not_found"),
+        (Ended(1, b"", b"realpath: /x: Not a directory\n"), "file_not_found"),
+        (Ended(1, b"", b"realpath: /x: Too many levels of symbolic links\n"), "file_not_found"),
+        (Ended(127, b"", b""), "tool_missing"),
+    ],
+)
+def test_what_is_no_answer_of_the_program_s_is_none(ended: Ended, reason: str) -> None:
+    web, node = resolving()
+    web.on(["realpath", "-e", "--", "/srv/real"], **vars(ended))
+    with pytest.raises(Refusal) as refused:
+        node.resolved("/srv/real")
+    assert clean(refused.value) == reason
+    if reason != "file_not_found":
+        assert refused.value.program == "realpath"
+        assert refused.value.status == ended.exit_code
 
 
 def test_install_puts_a_program_where_the_images_have_it() -> None:

@@ -9,13 +9,17 @@ registry's checks passed or refused.
 
 from __future__ import annotations
 
+import json
+import os
 import shutil
 import socket
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
+from potka_ci import policy_page
 from potka_executor.bundle import HASH_FILE, bundle_hash, hash_file, kept_hash
 from potka_executor.opa import AnotherBundle, Opa, PolicyUnavailable
 from potka_executor.policy import (
@@ -39,7 +43,7 @@ PLATFORM = Path(__file__).resolve().parents[2]
 REGISTRY = load_registry(PLATFORM / "tools" / "registry")
 CONTEXT = context()
 HASH = bundle_hash(BUNDLE)
-META = {"action_confidence": 0.9, "rationale": "It is stopped.", "expected_effect": "It runs."}
+META = {"rationale": "It is stopped.", "expected_effect": "It runs.", "action_confidence": 8}
 DIFF = "--- a/default\n+++ b/default\n@@ -1 +1 @@\n-listen 81;\n+listen 80;\n"
 PATCH = {"node": "web", "path": "/etc/nginx/sites-available/default", "diff": DIFF}
 UNIT = {"node": "web", "unit": "nginx.service"}
@@ -81,6 +85,35 @@ def engine(opa_server: str) -> Any:
 
 def test_the_releases_bundle_holds_the_hash_of_its_own_files() -> None:
     assert kept_hash(BUNDLE) == HASH
+
+
+def test_the_lab_s_opa_reads_every_rule_s_annotation_as_the_page_of_the_rules_does(
+    tmp_path: Path,
+) -> None:
+    binary = testing_opa.binary()
+    done = subprocess.run(  # noqa: S603 (the verified binary, fixed arguments)
+        [str(binary), "inspect", "--annotations", "--format", "json", str(BUNDLE)],
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        timeout=60,
+        env={"PATH": os.defpath, "HOME": str(tmp_path)},
+    )
+    assert done.returncode == 0, done.stderr
+    read: dict[str, tuple[Any, ...]] = {}
+    for entry in json.loads(done.stdout)["annotations"]:
+        path = [part["value"] for part in entry["path"]]
+        said = entry["annotations"]
+        assert path[:3] == ["data", "potka", "action"] and len(path) == 4
+        assert path[3] not in read
+        title, description = said["title"], said["description"]
+        read[path[3]] = (said["scope"], title, description, said.get("custom", {}))
+    rego = (BUNDLE / "potka" / "action.rego").read_text(encoding="utf-8")
+    # The page joins a text's lines with single spaces; OPA's folded texts have none to join.
+    found = policy_page.rules(rego)
+    ours = {rule.name: ("document", rule.title, rule.description, rule.custom) for rule in found}
+    assert read == ours
+    assert len(read) == 24 and len(read["verdict"][3]["answers"]) == 21
 
 
 def test_the_engine_serves_the_releases_bundle_and_denies_an_empty_question(engine: Opa) -> None:
@@ -150,7 +183,7 @@ QUESTIONS = [
     ),
     (
         "an-unsure-action",
-        lambda: asked(valid("start_service", UNIT, {**META, "action_confidence": 0.2})),
+        lambda: asked(valid("start_service", UNIT, {**META, "action_confidence": 1})),
         "deny",
         "low_risk_unsure_autonomous",
         "low_risk_below_thresholds",
@@ -247,6 +280,30 @@ def test_what_the_engine_decides_about_a_question_of_the_executors_making(
     decision = engine.decide(question())
     assert (decision.effect, decision.rule_id, decision.reason) == (effect, rule_id, reason)
     assert decision.bundle_hash == HASH
+
+
+@pytest.mark.parametrize("digit", range(10))
+def test_a_digit_passes_the_threshold_of_its_own_share_and_not_of_the_next(
+    engine: Opa, digit: int
+) -> None:
+    # The digit goes through the argument check, and the threshold is the same share, sent
+    # as the executor sends every number: the engine must find the two equal.
+    said = valid("start_service", UNIT, {**META, "action_confidence": digit})
+    own = digit / 9
+    assert said.meta is not None and said.meta.action_confidence == own
+    sure = Diagnosis(present=True, label="service.stopped", confidence=own)
+    least = Thresholds(min_action_confidence=own, min_diagnosis_confidence=own)
+    decision = engine.decide(asked(said, thresholds=least, diagnosis=sure))
+    assert (decision.effect, decision.rule_id) == ("allow", "low_risk_confident")
+    if digit == 9:
+        return
+    more = (digit + 1) / 9
+    for higher in (
+        Thresholds(min_action_confidence=more, min_diagnosis_confidence=own),
+        Thresholds(min_action_confidence=own, min_diagnosis_confidence=more),
+    ):
+        decision = engine.decide(asked(said, thresholds=higher, diagnosis=sure))
+        assert (decision.effect, decision.rule_id) == ("deny", "low_risk_unsure_autonomous")
 
 
 def test_every_tool_of_the_registry_is_known_to_the_bundle_at_its_version(engine: Opa) -> None:

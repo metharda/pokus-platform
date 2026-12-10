@@ -60,7 +60,8 @@ def table(change: Callable[[dict[str, Any]], object] | None = None) -> GoldenIma
 def no_web(version: int) -> list[tuple[str, str, str]]:
     """The findings for FIXTURE-001 on a blueprint without the node web.
 
-    Its actions, and its steps whose primitive or probe the library has.
+    Its actions, its steps whose primitive or probe the library has, and where
+    its fault acts.
     """
     no_node = "node: is no node of the scenario's blueprint"
     truth = f"scenarios/FIXTURE-001/{version}/ground_truth.yaml"
@@ -85,6 +86,11 @@ def no_web(version: int) -> list[tuple[str, str, str]]:
                 ("inject.0", "nginx.corrupt_conf"),
                 ("inject.1", "systemd.action"),
             )
+        ),
+        (
+            f"scenarios/FIXTURE-001/{version}/scenario.yaml",
+            "written",
+            "inject.0: nginx.corrupt_conf: its node is no node of the blueprint fixture-store",
         ),
     ]
 
@@ -699,15 +705,16 @@ def test_another_primitive_s_parameters_are_not_a_load_primitive_s(
     catalog: Path, profile: None
 ) -> None:
     add(catalog, ONE, "inject", step("file.mutate", node="db", component="x", setting=1))
-    # The rule on load primitives says nothing of it; what its own parameters must be is
-    # another rule's.
+    # The rule on load primitives says nothing of it; what its own parameters must be, and
+    # where it may write, are other rules'.
     assert found(catalog) == [
         (
             ONE,
             "params",
             "inject.2: file.mutate: component: is no parameter of it; edits: is missing;"
             " path: is missing; setting: is no parameter of it",
-        )
+        ),
+        (ONE, "written", "inject.2: file.mutate: it must give its node and its path, each as text"),
     ]
 
 

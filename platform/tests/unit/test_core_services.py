@@ -8,6 +8,9 @@ groups as a human class: a supplementary group when it has one); every
 other socket must answer 403 on every route, and SIGTERM must end the
 service with exit status 0, after a request in flight has its answer, or
 once the grace period is over.
+
+The executor is built from more of a host than ``principals.json``; it is
+given those files beside it, and nothing they name answers.
 """
 
 from __future__ import annotations
@@ -28,6 +31,7 @@ import httpx
 import pytest
 from potka_core.client import client
 from potka_core.server import GRACE_SECONDS
+from potka_testing.executor import host_files
 
 FIXTURES = Path(__file__).parents[1] / "fixtures"
 MODULES = {
@@ -47,8 +51,12 @@ def refuse_bind(event, args):
         os._exit(97)
 
 sys.addaudithook(refuse_bind)
-import potka_core.principals
+import potka_core.endpoints, potka_core.principals
 potka_core.principals.PATH = Path(sys.argv[1])
+potka_core.endpoints.PATH = Path(sys.argv[1]).parent / "endpoints.toml"
+if sys.argv[2] == "potka_executor":
+    import potka_db.connection
+    potka_db.connection.PASSWORD_DIR = Path(sys.argv[1]).parent / "postgres"
 sys.exit(importlib.import_module(sys.argv[2] + ".main").main())
 """
 SLOW = """
@@ -184,6 +192,8 @@ def test_the_service_answers_only_its_clients_and_stops_cleanly(
 ) -> None:
     if how == "potka-agent" and ROOT:
         pytest.skip("the agent's sockets admit only the agent's UID, which root cannot be")
+    if service == "exec":
+        host_files(tmp_path)
     proc, paths = start(service, principals_for(tmp_path, admitted, how))
     try:
         answers = {}

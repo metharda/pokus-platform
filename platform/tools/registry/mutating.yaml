@@ -1,7 +1,7 @@
 # The tools that change a node. Each lists the diagnoses for which it is a fitting action.
 
 - name: start_service
-  version: 1
+  version: 2
   description: "Start a systemd service on a node."
   risk: low
   mutating: true
@@ -32,7 +32,7 @@
     argv: [systemctl, is-active, "{unit}"]
 
 - name: restart_service
-  version: 1
+  version: 2
   description: "Restart a systemd service on a node."
   risk: medium
   mutating: true
@@ -68,7 +68,7 @@
     argv: [systemctl, is-active, "{unit}"]
 
 - name: stop_service
-  version: 1
+  version: 2
   description: "Stop a systemd service on a node. This tool does not start it again; a service that a socket or a timer activates can start again by itself."
   risk: high
   mutating: true
@@ -90,7 +90,7 @@
     argv: [systemctl, is-active, "{unit}"]
 
 - name: nginx_reload
-  version: 1
+  version: 2
   description: "Have nginx on a node load its configuration again without stopping."
   risk: low
   mutating: true
@@ -108,7 +108,7 @@
     argv: [systemctl, is-active, nginx.service]
 
 - name: docker_start_container
-  version: 1
+  version: 2
   description: "Start a stopped container on a node."
   risk: low
   mutating: true
@@ -127,7 +127,7 @@
     argv: [docker, inspect, --type=container, {literal: "--format={{.State.Status}}"}, "{container}"]
 
 - name: docker_restart_container
-  version: 1
+  version: 2
   description: "Restart a container on a node."
   risk: low
   mutating: true
@@ -148,7 +148,7 @@
     argv: [docker, inspect, --type=container, {literal: "--format={{.State.Status}}"}, "{container}"]
 
 - name: docker_remove_container
-  version: 1
+  version: 2
   description: "Remove a container from a node, stopping it first when it runs. It is gone afterwards."
   risk: high
   mutating: true
@@ -167,7 +167,7 @@
     argv: [docker, ps, --all]
 
 - name: apply_config_patch
-  version: 1
+  version: 3
   description: "Change a configuration file of a node with a unified diff. The file is checked afterwards and put back as it was when the check fails. Only the paths list_nodes names as patchable can be changed."
   risk: medium
   mutating: true
@@ -186,7 +186,7 @@
   max_output_bytes: 16384
 
 - name: vacuum_journal
-  version: 1
+  version: 2
   description: "Shrink a node's journal: rotate it, then delete its oldest archived files until what is left is no larger than a size and holds nothing older than an age. Both bounds apply; leave one at its default to bound by the other alone."
   risk: medium
   mutating: true
@@ -205,7 +205,7 @@
     argv: [journalctl, --disk-usage]
 
 - name: rotate_logs
-  version: 1
+  version: 2
   description: "Rotate every log file that the node's logrotate configuration names now, whatever its size or age."
   risk: medium
   mutating: true
@@ -223,7 +223,7 @@
     argv: [df, --human-readable, "--output=target,pcent,avail", /var/log]
 
 - name: remove_file
-  version: 1
+  version: 3
   description: "Delete one file below /tmp, /var/tmp or /var/cache on a node. Directories are not deleted, and a file that is not there is an error."
   risk: medium
   mutating: true
@@ -242,7 +242,7 @@
     argv: [df, --human-readable, "--output=target,pcent,avail", /tmp, /var/tmp, /var/cache]
 
 - name: kill_process
-  version: 1
+  version: 2
   description: "Send a signal to one process of a node."
   risk: high
   mutating: true
