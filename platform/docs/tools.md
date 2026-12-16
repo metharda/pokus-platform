@@ -10,7 +10,7 @@ last_verified: {date: null, rc: null, by: null}
 
 # The tools a model may call
 
-Version 4 of the tool registry, content hash `bf112b26368e5bbbc639006860b6174699937eb24ab6632fcb2af5a0d6159584`.
+Version 5 of the tool registry, content hash `605c9b4198fb7977046537d8446a3a93e9881e1f29c41516cf4be911d0cc9e7e`.
 
 A tool runs one command, element by element as its entry writes it and never through a shell, or is carried out by a handler of the executing service. Some tools run a second command afterwards, which shows what the first one did. In a command, a name in braces is the argument of that name, and an element written as `{"literal": ...}` is taken as it is, braces and all.
 
@@ -304,7 +304,7 @@ Show the last journal lines of a service on a node.
 
 Change a configuration file of a node with a unified diff. The file is checked afterwards and put back as it was when the check fails. Only the paths list_nodes names as patchable can be changed.
 
-- Risk: medium. Version of the entry: 3.
+- Risk: medium. Version of the entry: 4.
 - Fits the diagnoses: `config.syntax_error`, `config.wrong_value`, `container.crash_loop`, `database.access_denied`, `database.connections_exhausted`, `network.dns_failure`.
 - Carried out by the handler `apply_config_patch`; at most 16384 bytes are given back.
 
