@@ -760,6 +760,8 @@ def added(line: str) -> str:
         (added("    access_log /srv/www/index.html;"), ("never", 4, "access_log")),
         (added("    add_header X-Served-By me;"), ("not_listed", 4, "add_header")),
         (added("    listen 81; add_header a b;"), ("not_listed", 4, "add_header")),
+        (added("    listen unix:/srv/www/s;"), ("unix_address", 4, "listen")),
+        (added("    listen 'UNIX:/srv/www/s';"), ("unix_address", 4, "listen")),
         # A name that has not the form of one is the file's text, and is not told.
         (added('    "add header" a b;'), ("not_listed", 4, None)),
         (added("    Listen 81;"), ("not_listed", 4, None)),
@@ -768,7 +770,7 @@ def added(line: str) -> str:
         (unified(SITE, SITE.replace("root /srv/www;", "root '/srv/www;")), ("not_read", 6, None)),
     ],
 )
-async def test_a_patch_that_writes_a_directive_its_path_does_not_list_is_refused_unwritten(
+async def test_a_patch_that_writes_a_directive_it_may_not_is_refused_unwritten(
     made: Rig, lab: Targets, spy: Spy, diff: str, told: tuple[str, int, str | None]
 ) -> None:
     result = await patch(made, DEFAULT, diff)

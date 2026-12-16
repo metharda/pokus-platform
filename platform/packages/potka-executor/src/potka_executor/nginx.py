@@ -31,9 +31,10 @@ types) are read as directives all the same, each by its first word.
 
 **The rule for a patch** (`check`): the patched file is read to its end,
 and every directive in it either has a name on the path's list (plain,
-with no quote and no backslash, and not one that no list may name), or is
-one the file had before: the same words at the same places, on lines the
-patch did not write, in blocks of the same names. So a directive counts
+with no quote and no backslash, not one that no list may name, and no
+``listen`` with a ``unix:`` address), or is one the file had before: the
+same words at the same places, on lines the patch did not write, in
+blocks of the same names. So a directive counts
 as written by the patch when a line it stands on was added, wherever on
 the line it stands, and also when the patch made it one by taking lines
 away around it (the end of a string above it, a block's first line).
@@ -44,6 +45,18 @@ is what it had. One thing is read past in it, and only in it: a directive
 that a block's end cuts short (its ``;`` is missing). The directive is
 left out, the block ends, and the reading goes on, so that what stands
 after such a place is still what the file had.
+
+**Where a server listens.** A ``listen`` may be on the list, but no patch
+writes one with a ``unix:`` address, on any list: nginx's master runs as
+root and makes a socket at that path, wherever it is. nginx takes the
+quotes off first and reads ``unix:`` in any letter case; a backslash
+yields neither a letter nor the colon, and a variable is none to
+``listen``. So an argument is such an address when it begins with
+``unix:`` after its opening quote, in any letter case. Every argument is
+looked at, though nginx takes an address only as the first. A ``listen``
+of this kind that the file had stays as any other directive it had, and
+counts as written where any other would: also when the file's reading
+stopped before it, or took it for a part of the directive above.
 
 Nothing here is nginx's parser: which directives exist, what they take
 and where they may stand is for the path's validator, which runs nginx.
@@ -75,13 +88,18 @@ ends inside a directive. ``unclosed``: the file ends inside a block.
 ``unopened``: a block's end where no block is open. ``own_reader``: a
 block that is read by rules of its module's own.
 """
-Why = Literal["not_read", "not_listed", "never"]
+Why = Literal["not_read", "not_listed", "never", "unix_address"]
 """Why a patch is refused.
 
 ``not_read``: the patched file is not read to its end. ``not_listed``: a
 directive the patch writes is not on the path's list. ``never``: it is
-one that no list may name.
+one that no list may name. ``unix_address``: it is a ``listen`` with a
+``unix:`` address.
 """
+LISTEN: Final = "listen"
+"""The directive that says where a server listens."""
+UNIX: Final = "unix:"
+"""How the address of a socket in the file system begins, in any letter case."""
 
 
 @dataclass(frozen=True)
@@ -267,6 +285,24 @@ def _as_it_was(directive: Directive, origin: tuple[int, ...]) -> Directive | Non
     return replace(directive, at=at, end=(origin[directive.end[0] - 1], directive.end[1]))
 
 
+def _refusal(directive: Directive, allowed: Collection[str]) -> Why | None:
+    """Why a patch may not write DIRECTIVE where only ALLOWED may be written; None if it may."""
+    name = directive.name
+    if never(name):
+        return "never"
+    if not is_name(name) or name not in allowed:
+        return "not_listed"
+    if name == LISTEN and any(_is_unix(word) for word in directive.words[1:]):
+        return "unix_address"
+    return None
+
+
+def _is_unix(word: str) -> bool:
+    """Whether WORD, as it is written, is a ``unix:`` address to nginx."""
+    bare = word[1:] if word[0] in QUOTES else word
+    return bare.lower().startswith(UNIX)
+
+
 def check(made: Patched, allowed: Collection[str]) -> None:
     """Hold a patch to the directives it may write.
 
@@ -276,7 +312,8 @@ def check(made: Patched, allowed: Collection[str]) -> None:
 
     Raises:
         NotAllowed: The patched file is not read to its end, or a
-            directive in it is neither on the list nor one the file had.
+            directive in it that the file did not have is not on the
+            list, or is a ``listen`` with a ``unix:`` address.
     """
     now = read(made.text)
     if now.problem is not None:
@@ -285,9 +322,6 @@ def check(made: Patched, allowed: Collection[str]) -> None:
     # patch repairs may be one.
     had = set(read(made.old, cut_short=True).directives)
     for directive in now.directives:
-        name = directive.name
-        refused = never(name)
-        if is_name(name) and name in allowed and not refused:
-            continue
-        if _as_it_was(directive, made.origin) not in had:
-            raise NotAllowed("never" if refused else "not_listed", directive.line, name)
+        why = _refusal(directive, allowed)
+        if why is not None and _as_it_was(directive, made.origin) not in had:
+            raise NotAllowed(why, directive.line, directive.name)

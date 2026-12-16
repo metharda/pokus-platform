@@ -11,9 +11,10 @@ path the call's node resolved (`potka_executor.paths`), in this order:
    it.
 3. **The directives.** Where the path's files are nginx's configuration,
    the patched content is held to the directives the path lets a patch
-   write (`potka_executor.nginx`). A plain path has no such rule: the
-   run's registration says of it that nothing a patch can write there is
-   run as a command.
+   write, never a ``listen`` with a ``unix:`` address among them, and to
+   those the file had (`potka_executor.nginx`). A plain path has no such
+   rule: the run's registration says of it that nothing a patch can write
+   there is run as a command.
 4. The content before, the content after and the diff are **kept as
    artifacts**, before anything is written: what the file was is not lost
    with its target.

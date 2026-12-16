@@ -67,6 +67,8 @@ What the executor itself says is fixed: a code of a closed list with the words t
 
 A tool that patches a file has its path's check run after the write, without root. When the check fails, or takes longer than its time limit, the file is written back as it was and the model is told `validation_failed` with the check's lines about that file.
 
+In nginx's configuration a patch writes only the directives its path lists, and never a `listen` with a `unix:` address: nginx would make a socket at that path as root, anywhere in the target. Either is refused as `directive_not_allowed`, and nothing is written. A line the file already had stays as long as the patch leaves it as it is.
+
 ## What closes a run
 
 Some ends leave the target in a state that is not known. Then the run is closed: the call ends as the failure `target_unusable`, and the executor takes no further call of that run. These are:
