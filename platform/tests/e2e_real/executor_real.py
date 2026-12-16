@@ -27,9 +27,10 @@ them, each check skipping without its own:
 In the instances the checks run commands as root and as the validators'
 user (33), write files only below ``/var/tmp/potka-e2e``, which must not
 exist, and remove it at the end. Three things are left that a person may
-want to clear: nginx's test of the tokenizer's cases can write to nginx's
-error log; the command whose wait ends first leaves its output records on
-the Incus host, as the executor's does; and Docker's programs are asked
+want to clear: nginx's tests can write to nginx's error log, and as root
+make its PID file and its logs where they are missing; the command whose
+wait ends first leaves its output records on the Incus host, as the
+executor's does; and Docker's programs are asked
 about a container's name made for the check, which no container has. A
 container that is there is only read.
 
@@ -46,6 +47,7 @@ server's own answer 500.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -330,13 +332,41 @@ def test_the_file_call_on_a_pipe_a_device_and_a_link(client: incus.Incus, target
 # A patch's validator: nginx's test, without root.
 
 
+PID_FILE = "/run/nginx.pid"
+LOWEST_PORT = "/proc/sys/net/ipv4/ip_unprivileged_port_start"
+CONFIG = "/etc/nginx/nginx.conf"
+
+
+def whole(ran: incus.Capped) -> str:
+    """How the program ended, and what is kept of its error output, as lines."""
+    said = ran.stderr.kept.decode("utf-8", errors="replace")
+    cut = f"; of {ran.stderr.size} bytes" if ran.stderr.size != len(ran.stderr.kept) else ""
+    return f"status {ran.exit_code} after {ran.seconds:.2f}s{cut}\n{said}"
+
+
 def test_nginx_s_test_as_the_validators_user(client: incus.Incus, web: str) -> None:
     where = capped(client, web, ["env"], user=RUNNER)
     here = capped(client, web, ["pwd"], user=RUNNER)
     print(f"\nas {RUNNER}: {where.stdout.kept!r}; in {here.stdout.kept!r}")
+    # What the user's test needs beyond a right configuration: its PID file to write, and
+    # a port it may bind. Looked at first: the test as root makes a PID file that is missing.
+    owner = capped(client, web, ["stat", "--format=%U:%G %a", PID_FILE])
+    lowest = capped(client, web, ["cat", LOWEST_PORT])
+    print(f"{PID_FILE}: {owner.stdout.kept!r} {owner.stderr.kept!r}")
+    print(f"the lowest port an ordinary user may bind: {lowest.stdout.kept!r}")
     checked = capped(client, web, [*UNDER, "30s", "nginx", "-t"], user=RUNNER)
     as_root = capped(client, web, [*UNDER, "30s", "nginx", "-t"])
-    print(f"nginx -t as {RUNNER}: {shown(checked)}\nas root: {shown(as_root)}")
+    print(f"nginx -t as {RUNNER}: {whole(checked)}\nas root: {whole(as_root)}")
+    if checked.exit_code != 0:
+        # nginx stops at its first obstacle: the same without the PID file shows the next.
+        # A relative include would be looked for beside the copy; the package's are absolute.
+        was = client.read_file(web, CONFIG).content
+        made = re.sub(rb"(?m)^[ \t]*pid[ \t][^;\n]*;", b"pid /dev/null;", was)
+        print(f"{CONFIG} names a PID file: {made != was}")
+        path = f"{SCRATCH}/without-pid.conf"
+        client.write_file(web, path, made, uid=0, gid=0, mode=0o644)
+        without = capped(client, web, [*UNDER, "30s", "nginx", "-t", "-c", path], user=RUNNER)
+        print(f"as {RUNNER}, without the PID file: {whole(without)}")
     assert as_root.exit_code == 0
     assert checked.exit_code == 0, "the validator would reject every patch: see what it printed"
 
