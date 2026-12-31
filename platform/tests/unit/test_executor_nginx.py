@@ -1,8 +1,9 @@
 """nginx's configuration as the executor reads it, and the directives a patch may write.
 
-Every case here is written from nginx's description of its configuration
-and of how its reader takes a file apart; none is recorded from the
-program.
+The cases are written from nginx's description of its configuration and
+of how its reader takes a file apart. One thing is recorded from the
+program: which addresses of a ``listen`` it takes as a socket in the file
+system (`potka_testing.nginx_listen`).
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from potka_executor.diffs import Patched, apply
 from potka_executor.nginx import Directive, NotAllowed, Read, check, read
+from potka_testing import nginx_listen
 from potka_testing.patches import unified
 
 
@@ -320,6 +322,90 @@ def test_a_directive_no_list_may_name_stays_only_where_and_as_it_was() -> None:
     assert refused(SITE, twice, always) == ("never", added, "include") and added in (9, 10)
 
 
+def test_every_address_nginx_takes_as_a_socket_in_the_file_system_is_refused() -> None:
+    first, kept = nginx_listen.kept()
+    assert first["program"].startswith("nginx version: nginx/1.24.0")
+    assert tuple(kept) == nginx_listen.CASES
+    sockets = [
+        argument
+        for argument, case in kept.items()
+        if (case["said"] or "").startswith(nginx_listen.SOCKET)
+    ]
+    assert len(sockets) == 14
+    for argument in sockets:
+        new = put(SITE, 6, L[6], *f"    listen {argument};".split("\n"))
+        assert refused(SITE, new, LIST) == ("unix_address", 7, "listen"), argument
+    # What else is refused nginx takes in no file: an address without a path, and one that
+    # is not the first argument.
+    others = [argument for argument in kept if argument not in sockets]
+    beyond = []
+    for argument in others:
+        try:
+            check(patch(SITE, put(SITE, 6, L[6], f"    listen {argument};")), LIST)
+        except NotAllowed as caught:
+            assert caught.why == "unix_address"
+            beyond.append(argument)
+    assert [kept[argument]["status"] for argument in beyond] == [1, 1, 1]
+    assert [argument.split("unix:")[0] for argument in beyond] == [
+        "", "127.0.0.1:8099 ", "127.0.0.1:8099 default_server ",
+    ]  # fmt: skip
+    # What nginx takes as an ordinary address is written.
+    fine = [argument for argument in others if kept[argument]["status"] == 0]
+    assert len(fine) == 2 and not set(fine) & set(beyond)
+
+
+def test_a_unix_address_is_refused_in_listen_alone_and_first_for_what_the_list_says() -> None:
+    to = put(SITE, 11, "        proxy_pass http://unix:/run/app.sock;")
+    check(patch(SITE, to), LIST)
+    check(patch(SITE, put(SITE, 6, L[6], "    set $a unix:/x;")), LIST)
+    check(patch(SITE, put(SITE, 6, L[6], "    # listen unix:/x;")), LIST)
+    check(patch(SITE, put(SITE, 6, L[6], "    listen unix.example.test:80;")), LIST)
+    added = put(SITE, 6, L[6], "    listen unix:/x;")
+    assert refused(SITE, added, LIST - {"listen"}) == ("not_listed", 7, "listen")
+    quoted = put(SITE, 6, L[6], '    "listen" unix:/x;')
+    assert refused(SITE, quoted, LIST) == ("not_listed", 7, '"listen"')
+    # Over several lines the directive is told by its first.
+    over = put(SITE, 6, L[6], "    listen", "        # a note", "        'UNIX:/x'", "    ;")
+    assert refused(SITE, over, LIST) == ("unix_address", 7, "listen")
+
+
+def test_a_listen_with_a_unix_address_stays_only_where_and_as_it_was() -> None:
+    had = put(SITE, 6, L[6], "    listen unix:/run/site.sock;")
+    # Left alone, with lines written around it, also where no list names listen.
+    check(patch(had, put(had, 8, "    server_name other.test;")), LIST | {"server_name"})
+    check(patch(had, put(had, 6, "", "    # a note", L[6], "")), LIST)
+    check(patch(had, put(had, 6, L[6], "    # a note")), NONE)
+    # Taken away, or made an ordinary one.
+    check(patch(had, SITE), LIST)
+    check(patch(had, put(had, 7, "    listen 8080;")), LIST)
+    # Another path, another end, a comment on its line.
+    for line in (
+        "listen unix:/run/x;",
+        "listen unix:/run/site.sock ;",
+        "listen unix:/run/site.sock; #",
+    ):
+        assert refused(had, put(had, 7, f"    {line}"), LIST) == ("unix_address", 7, "listen")
+    # Written in another block of the same file, the first one taken away.
+    moved = put(put(had, 4, L[4], "server {", "    listen unix:/run/site.sock;", "}"), 10)
+    assert refused(had, moved, LIST) == ("unix_address", 6, "listen")
+    # Written a second time: the one of the two that the diff adds.
+    twice = put(had, 7, *["    listen unix:/run/site.sock;"] * 2)
+    (added,) = patch(had, twice).added
+    assert refused(had, twice, LIST) == ("unix_address", added, "listen")
+    # One that a comment sign held, or a string.
+    note = put(SITE, 6, L[6], "    # listen unix:/x;")
+    assert refused(note, note.replace("# listen", "listen"), LIST) == ("unix_address", 7, "listen")
+    held = put(SITE, 6, L[6], '    set $a "', "    listen unix:/x;", '    ";')
+    check(patch(SITE, held), LIST)
+    assert refused(held, put(put(held, 9), 7), LIST) == ("unix_address", 7, "listen")
+    # One that the file's reading took for a part of the directive above, or did not
+    # reach, is none the file had, as with any other directive.
+    joined = put(had, 6, "    listen 80")
+    assert refused(joined, had, LIST) == ("unix_address", 7, "listen")
+    stray = put(had, 4, L[4], ";")
+    assert refused(stray, had, LIST | {"server_name"}) == ("unix_address", 7, "listen")
+
+
 def test_a_directive_made_by_taking_lines_away_counts_as_written() -> None:
     hidden = put(SITE, 6, L[6], '    set $a "', "    load_module /tmp/m.so;", '    ";')
     # A string is the listed directive's word, whatever it holds.
@@ -459,6 +545,8 @@ WRITES = st.sampled_from(
         ('"listen" 80;', '"listen"'),
         ("include /tmp/x;", "include"),
         ("load_module\n/tmp/m.so;", "load_module"),
+        ("listen unix:/x;", "listen"),
+        ("listen # c\n 'Unix:/x y'\n;", "listen"),
     ]
 )
 BEFORE = st.sampled_from(["", " ", "\t", "\n", "\n\n  ", " # c\n", "\n# listen 1;\n"])
@@ -475,6 +563,7 @@ def test_a_directive_outside_the_list_is_refused_wherever_in_a_file_a_patch_puts
     new = old[:place] + before + words + old[place:]
     line = 1 + (old[:place] + before).count("\n")
     why = "never" if name in ("include", "load_module") else "not_listed"
+    why = "unix_address" if name == "listen" else why
     assert refused(old, new, LIST | {"include", "load_module"}) == (why, line, name)
     # Listed directives in the same place, in the same words, are written.
     fine = old[:place] + before + "listen 80;return\n 204\n;set { }" + old[place:]

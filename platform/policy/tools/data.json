@@ -10,7 +10,7 @@
     ],
     "mutating": true,
     "risk": "medium",
-    "version": 3
+    "version": 4
   },
   "check_disk_usage": {
     "applicable_categories": [],

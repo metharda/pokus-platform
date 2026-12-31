@@ -167,7 +167,7 @@
     argv: [docker, ps, --all]
 
 - name: apply_config_patch
-  version: 3
+  version: 4
   description: "Change a configuration file of a node with a unified diff. The file is checked afterwards and put back as it was when the check fails. Only the paths list_nodes names as patchable can be changed."
   risk: medium
   mutating: true

@@ -1,0 +1,33 @@
+{"program": "nginx version: nginx/1.24.0 (Ubuntu)", "package": "1.24.0-2ubuntu7.21 (Ubuntu 24.04)", "recorded": "2026-12-16"}
+{"listen": "unix:/nonexistent/s", "status": 1, "said": "nginx: [emerg] bind() to unix:/nonexistent/s failed (2: No such file or directory)"}
+{"listen": "UNIX:/nonexistent/s", "status": 1, "said": "nginx: [emerg] bind() to unix:/nonexistent/s failed (2: No such file or directory)"}
+{"listen": "UnIx:/nonexistent/s", "status": 1, "said": "nginx: [emerg] bind() to unix:/nonexistent/s failed (2: No such file or directory)"}
+{"listen": "\"unix:/nonexistent/s\"", "status": 1, "said": "nginx: [emerg] bind() to unix:/nonexistent/s failed (2: No such file or directory)"}
+{"listen": "'unix:/nonexistent/s'", "status": 1, "said": "nginx: [emerg] bind() to unix:/nonexistent/s failed (2: No such file or directory)"}
+{"listen": "'Unix:/nonexistent/s'", "status": 1, "said": "nginx: [emerg] bind() to unix:/nonexistent/s failed (2: No such file or directory)"}
+{"listen": "\"unix:/nonexistent/a b\"", "status": 1, "said": "nginx: [emerg] bind() to unix:/nonexistent/a b failed (2: No such file or directory)"}
+{"listen": "unix:/nonexistent/s:80", "status": 1, "said": "nginx: [emerg] bind() to unix:/nonexistent/s:80 failed (2: No such file or directory)"}
+{"listen": "unix:nonexistent/s", "status": 1, "said": "nginx: [emerg] bind() to unix:nonexistent/s failed (2: No such file or directory)"}
+{"listen": "unix:@nonexistent/s", "status": 1, "said": "nginx: [emerg] bind() to unix:@nonexistent/s failed (2: No such file or directory)"}
+{"listen": "unix:/nonexistent/s default_server", "status": 1, "said": "nginx: [emerg] bind() to unix:/nonexistent/s failed (2: No such file or directory)"}
+{"listen": "\n    unix:/nonexistent/s", "status": 1, "said": "nginx: [emerg] bind() to unix:/nonexistent/s failed (2: No such file or directory)"}
+{"listen": "# a note\n    unix:/nonexistent/s", "status": 1, "said": "nginx: [emerg] bind() to unix:/nonexistent/s failed (2: No such file or directory)"}
+{"listen": "unix:\\/nonexistent/s", "status": 1, "said": "nginx: [emerg] bind() to unix:\\/nonexistent/s failed (2: No such file or directory)"}
+{"listen": "\\unix:/nonexistent/s", "status": 1, "said": "nginx: [emerg] invalid host in \"\\unix:/nonexistent/s\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "un\\ix:/nonexistent/s", "status": 1, "said": "nginx: [emerg] invalid host in \"un\\ix:/nonexistent/s\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "unix\\:/nonexistent/s", "status": 1, "said": "nginx: [emerg] invalid host in \"unix\\:/nonexistent/s\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "\\tunix:/nonexistent/s", "status": 1, "said": "nginx: [emerg] invalid host in \"\tunix:/nonexistent/s\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "\\\"unix:/nonexistent/s", "status": 1, "said": "nginx: [emerg] invalid host in \"\"unix:/nonexistent/s\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "\"un\\\"ix:/nonexistent/s\"", "status": 1, "said": "nginx: [emerg] invalid host in \"un\"ix:/nonexistent/s\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "\" unix:/nonexistent/s\"", "status": 1, "said": "nginx: [emerg] invalid host in \" unix:/nonexistent/s\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "u\"nix:/nonexistent/s", "status": 1, "said": "nginx: [emerg] invalid host in \"u\"nix:/nonexistent/s\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "$u:/nonexistent/s", "status": 1, "said": "nginx: [emerg] invalid host in \"$u:/nonexistent/s\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "${u}:/nonexistent/s", "status": 1, "said": "nginx: [emerg] invalid host in \"${u}:/nonexistent/s\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "unix:", "status": 1, "said": "nginx: [emerg] no path in the unix domain socket in \"unix:\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "unix :/nonexistent/s", "status": 1, "said": "nginx: [emerg] host not found in \"unix\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "http://unix:/nonexistent/s", "status": 1, "said": "nginx: [emerg] invalid host in \"http://unix:/nonexistent/s\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "[unix:/nonexistent/s]", "status": 1, "said": "nginx: [emerg] invalid IPv6 address in \"[unix:/nonexistent/s]\" of the \"listen\" directive in /nginx.conf:12"}
+{"listen": "127.0.0.1:8099 unix:/nonexistent/s", "status": 1, "said": "nginx: [emerg] invalid parameter \"unix:/nonexistent/s\" in /nginx.conf:12"}
+{"listen": "127.0.0.1:8099 default_server unix:/nonexistent/s", "status": 1, "said": "nginx: [emerg] invalid parameter \"unix:/nonexistent/s\" in /nginx.conf:12"}
+{"listen": "127.0.0.1:8099", "status": 0, "said": null}
+{"listen": "\"127.0.0.1:8099\"", "status": 0, "said": null}
