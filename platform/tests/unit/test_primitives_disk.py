@@ -41,9 +41,9 @@ WRITABLE = ("/srv", "/var/lib/postgresql")
 FINDMNT = ("findmnt", "--noheadings", "--output", "TARGET")
 
 
-def lab(driver: str = "lvm", **more: Any) -> tuple[FakeIncus, Targets, Disk]:
+def lab(**more: Any) -> tuple[FakeIncus, Targets, Disk]:
     writable = {"db": more.pop("writable", WRITABLE)}
-    fake, targets = run(driver, programs=more.pop("programs", PROGRAMS), writable=writable)
+    fake, targets = run(programs=more.pop("programs", PROGRAMS), writable=writable)
     return fake, targets, Disk(inside(fake, "db"), **more)
 
 
@@ -149,11 +149,12 @@ def test_a_small_fill_takes_steps_of_four_mebibytes() -> None:
     assert within.usage == SIZE // 2
 
 
-@pytest.mark.parametrize(("driver", "error"), [("lvm", "ENOSPC"), ("btrfs", "EDQUOT")])
+@pytest.mark.parametrize("error", ["ENOSPC", "EDQUOT"])
 def test_the_fill_stops_at_the_first_error_of_a_full_disk_and_says_what_it_reached(
-    driver: str, error: str
+    error: str,
 ) -> None:
-    fake, targets, _ = lab(driver)
+    fake, targets, disk = lab()
+    disk.full = error.lower()
     within = inside(fake, "db")
     primitive, params = DiskFill(), fill(100)
     primitive.ready(targets, params)
@@ -519,11 +520,13 @@ def test_the_files_stop_at_a_quota_s_error_as_well() -> None:
 
 def test_a_file_system_that_makes_inodes_as_it_needs_them_is_refused() -> None:
     primitive, params = InodeExhaust(), files(50)
-    fake, targets, _ = lab("btrfs")
-    with pytest.raises(SetupRefused) as btrfs:
-        primitive.check(targets, params)
-    refused(btrfs.value, "inode_count_not_fixed")
-    for said in (b"1000:900:xfs\n", b"0:0:ext2/ext3\n", b"1000:900:tmpfs\n", b"1000:900:zfs\n"):
+    for said in (
+        b"0:0:btrfs\n",
+        b"1000:900:xfs\n",
+        b"0:0:ext2/ext3\n",
+        b"1000:900:tmpfs\n",
+        b"1000:900:zfs\n",
+    ):
         fake, targets, _ = lab()
         inside(fake, "db").on(list(STAT), 0, said)
         with pytest.raises(SetupRefused) as other:
@@ -657,7 +660,10 @@ def test_the_probe_of_inodes_measures_inside_the_target_and_changes_nothing() ->
 def test_the_probe_of_inodes_cannot_measure_where_the_count_is_not_fixed() -> None:
     probe = InodeUsageBelow()
     asked = InodeUsageBelow.parameters({"node": "db", "percent": 90})
-    fake, targets, _ = lab("btrfs")
+    fake, targets, _ = lab()
+    inside(fake, "db").on(
+        ["stat", "--file-system", "--format=%c:%d:%T", "--", "/"], 0, b"0:0:btrfs\n"
+    )
     assert probe.run(targets, asked) == Verdict("error", "inode_count_not_fixed")
     fake, targets, _ = lab()
     inside(fake, "db").on(["stat", "--file-system", "--format=%c:%d:%T", "--", "/"], 127)

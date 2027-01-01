@@ -19,9 +19,7 @@ The root disk has the size the instance was given and counts, in bytes
 and not in blocks, what the files hold and what was allocated for them. A
 write to a full disk keeps
 what still fits and then fails, as a real one does once it has truncated
-the file. The error is the storage pool driver's: ``ENOSPC`` where the
-instance has a disk of its own (``lvm``), ``EDQUOT`` where its limit is a
-quota (``btrfs``).
+the file. The error is ``ENOSPC``, as on a disk of the instance's own.
 """
 
 from __future__ import annotations
@@ -33,14 +31,11 @@ from dataclasses import dataclass, field
 from typing import Final, Literal
 
 Kind = Literal["file", "directory", "symlink"]
-# A full root disk's error by the storage pool's driver, and the root file system that an
-# instance of such a pool reports unless the test says otherwise.
-FULL = {"lvm": "ENOSPC", "btrfs": "EDQUOT"}
-FILESYSTEMS = {"lvm": "ext4", "btrfs": "btrfs"}
+# A full root disk's error.
+FULL = "ENOSPC"
 MESSAGES = {
     "EBUSY": "device or resource busy",
     "EINVAL": "invalid argument",
-    "EDQUOT": "disk quota exceeded",
     "EEXIST": "file exists",
     "EISDIR": "is a directory",
     "ELOOP": "too many levels of symbolic links",
@@ -150,28 +145,16 @@ class Inside:
 
     Attributes:
         size: The root disk's configured size in bytes, or None without one.
-        driver: The storage pool's driver, ``lvm`` or ``btrfs``: it decides
-            the error of a full disk.
-        filesystem: The root file system's type; the driver's usual one
-            (``ext4`` on ``lvm``) when not given.
         base: The bytes the image itself uses.
         nodes: Every file, directory and link by its absolute path.
         executions: Every command asked for, in order.
     """
 
     size: int | None = None
-    driver: str = "lvm"
-    filesystem: str = ""
     base: int = 0
     nodes: dict[str, Node] = field(default_factory=lambda: {"/": Node("directory", mode=0o755)})
     executions: list[Execution] = field(default_factory=list)
     _answers: list[Answer] = field(default_factory=list, init=False, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        """Refuse a driver the stand-in does not know, where the mistake is made."""
-        if self.driver not in FULL:
-            raise ValueError(f"not a storage pool driver of the stand-in: {self.driver!r}")
-        self.filesystem = self.filesystem or FILESYSTEMS[self.driver]
 
     @property
     def usage(self) -> int:
@@ -393,7 +376,7 @@ class Inside:
                 none (``ENOTDIR``), links form a loop (``ELOOP``), the file
                 of an append is missing (``ENOENT``), PATH is a directory
                 or names a missing file with a final slash (``EISDIR``), or
-                the root disk is full (``ENOSPC`` or ``EDQUOT``): then the
+                the root disk is full (``ENOSPC``): then the
                 file holds what still fitted, as it would after a real write.
         """
         done, found, slash = self._find(path, True)
@@ -411,7 +394,7 @@ class Inside:
             room = max(self.size - self.usage, 0) + own
             if len(content) > room:
                 node.content += content[:room]
-                raise Problem(FULL[self.driver], path)
+                raise Problem(FULL, path)
         node.content += content
         if found is None:
             node.uid, node.gid, node.mode = uid, gid, mode
@@ -428,7 +411,7 @@ class Inside:
 
         Returns:
             None when the bytes are the file's; else the error of a full
-            disk (``ENOSPC`` or ``EDQUOT``), with nothing taken.
+            disk (``ENOSPC``), with nothing taken.
 
         Raises:
             Problem: PATH is a directory or names a missing file with a
@@ -445,7 +428,7 @@ class Inside:
         self.nodes[done] = node
         more = max(length - max(len(node.content), node.allocated), 0)
         if self.size is not None and self.usage + more > self.size:
-            return FULL[self.driver]
+            return FULL
         node.allocated = max(node.allocated, length)
         return None
 

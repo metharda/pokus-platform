@@ -26,9 +26,9 @@ PROPERTIES = {"os": "debian", "description": "a golden image"}
 COPIED = {f"image.{key}": value for key, value in PROPERTIES.items()}
 
 
-def lab(driver: str = "lvm") -> FakeIncus:
+def lab() -> FakeIncus:
     """A FakeIncus as infra sets a lab up: two projects, the target profile, a golden image."""
-    fake = FakeIncus(("bench", "build"), driver)
+    fake = FakeIncus(("bench", "build"))
     root = {"type": "disk", "path": "/", "pool": "pinka-targets", "size": "8GiB"}
     for project in fake.projects:
         fake.profile(project, "default")

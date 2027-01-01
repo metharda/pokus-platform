@@ -217,18 +217,13 @@ def _error(status: int, text: str) -> httpx.Response:
 class FakeIncus:
     """An Incus with projects, profiles, images and instances, all in memory."""
 
-    def __init__(self, projects: Sequence[str] = ("bench", "build"), driver: str = "lvm") -> None:
+    def __init__(self, projects: Sequence[str] = ("bench", "build")) -> None:
         """Start an empty Incus.
 
         Args:
             projects: Its projects.
-            driver: The driver of its storage pool, ``lvm`` (a thin pool:
-                an instance has a disk of its own) or ``btrfs`` (an
-                instance's limit is a quota).
         """
-        Inside(driver=driver)  # refuses a driver the stand-in does not know
         self.projects = tuple(projects)
-        self.driver = driver
         # Whether the answer with a file's or a record's content states its length.
         self.sized = True
         self.profiles: dict[tuple[str, str], Profile] = {}
@@ -501,7 +496,7 @@ class FakeIncus:
             )
             root = self._root(made)
             size = root[1].get("size") if root else None
-            made.inside = Inside(parse_size(size) if size else None, self.driver, base=image.used)
+            made.inside = Inside(parse_size(size) if size else None, base=image.used)
             self.instances[project, made.name] = made
 
         return self._operation(project, "Creating instance", apply)

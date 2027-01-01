@@ -56,7 +56,6 @@ class Clock:
 
 
 def run(
-    driver: str = "lvm",
     *,
     programs: Iterable[str] = (),
     aliases: Iterable[str] = ("web", "db"),
@@ -71,7 +70,7 @@ def run(
     With ASKED_FROM the run has its probe client, with those programs, and the
     nodes are described to it as DESCRIBED says.
     """
-    fake = lab(driver)
+    fake = lab()
     incus = client(fake, PROJECT, clock=clock)
     nodes = {alias: INSTANCES[alias] for alias in aliases}
     installed = {name: tuple(programs) for name in nodes.values()}

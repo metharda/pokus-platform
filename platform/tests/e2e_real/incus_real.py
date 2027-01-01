@@ -30,8 +30,8 @@ A check that measures prints what it measured before it asserts anything
 show. What is printed names the instance's image, profiles and storage
 pool, can name the address's host, and quotes Incus's refusals and the
 differences found; it is for the person who runs the checks. Run the check
-of the root disk twice, with an instance on a btrfs pool and with one on an
-LVM thin pool. The last two checks compare every request and answer of
+of the root disk with an instance on an LVM thin pool. The last two checks
+compare every request and answer of
 their calls with the Incus API extract the other tests rest on, and go on
 after a difference to show them all.
 """

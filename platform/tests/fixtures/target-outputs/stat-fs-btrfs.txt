@@ -1,5 +1,0 @@
-source: manual
-status: 0
-stream: stdout
----
-0:0:btrfs
