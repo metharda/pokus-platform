@@ -19,6 +19,9 @@ LOGS = "/1.0/instances/web/logs/exec-output"
 OUT, ERR = f"{LOGS}/exec_{OPERATION}.stdout", f"{LOGS}/exec_{OPERATION}.stderr"
 EMPTY = httpx.Response(200, json={"type": "sync", "status": "Success", "status_code": 200})
 OWNED = {"X-Incus-uid": "33", "X-Incus-gid": "0", "X-Incus-mode": "0640"}
+# The requests that run a command and wait for its end.
+RUN = [("POST", EXEC), ("GET", WAIT)]
+GONE = [("DELETE", OUT), ("DELETE", ERR)]
 RECORDS = "a command's operation without its exit status and output records"
 
 
@@ -193,10 +196,12 @@ def test_an_argument_may_be_empty_and_a_whole_command_line_is_one_argument() -> 
     ],
 )
 def test_an_operation_that_is_no_command_s_result_is_refused(end: httpx.Response) -> None:
-    script = command(end)
-    with pytest.raises(incus.IncusError, match=RECORDS):
-        script.client().exec("web", ["true"])
-    assert [path for _, path, _ in script.asked()] == [EXEC, WAIT]
+    # Its own two records go all the same, by its own name, and no other path is asked for.
+    for removed in (EMPTY, error(404, "Log file not found")):
+        script = command(end).on("DELETE", OUT, removed).on("DELETE", ERR, removed)
+        with pytest.raises(incus.IncusError, match=RECORDS):
+            script.client().exec("web", ["true"])
+        assert [(method, path) for method, path, _ in script.asked()] == [*RUN, *GONE]
 
 
 @pytest.mark.parametrize(
@@ -269,10 +274,11 @@ def test_a_program_that_is_not_there_with_other_records_than_its_own_is_no_resul
     script = command(
         ended(400, err="Command not found", metadata={"return": 127, "output": output})
     )
+    script.on("DELETE", OUT, EMPTY).on("DELETE", ERR, EMPTY)
     with pytest.raises(incus.IncusError, match=RECORDS) as refused:
         script.client().exec("web", ["no-such-program"])
     assert type(refused.value) is incus.IncusError
-    assert [path for _, path, _ in script.asked()] == [EXEC, WAIT]
+    assert [(method, path) for method, path, _ in script.asked()] == [*RUN, *GONE]
 
 
 def test_a_record_that_cannot_be_fetched_or_removed_is_an_error_and_both_are_still_removed() -> (

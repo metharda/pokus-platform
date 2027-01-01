@@ -1040,8 +1040,9 @@ class Incus:
             OutputLost: The command ended, and a record of its output could
                 not be fetched or removed (each removal is tried all the
                 same); the exception has its exit status.
-            IncusError: The operation's record is not a command's, or no
-                answer came (:class:`Unreachable`); records may stay then.
+            IncusError: The operation's record is not a command's, and
+                what records there are of its output are removed; or no
+                answer came (:class:`Unreachable`), and records may stay.
         """
         asked = self._asked(name, argv, environment, cwd, user, group, wait)
         code, logs, _ = self._command(name, *asked)
@@ -1157,6 +1158,8 @@ class Incus:
         logs = self._logs(name, ended)
         metadata = ended.get("metadata")
         if code is None or not isinstance(metadata, dict) or metadata.get("output") != logs:
+            # What is there of its records is known by the operation's name alone.
+            self._remove(logs)
             raise IncusError("a command's operation without its exit status and output records")
         return code, logs, took
 
