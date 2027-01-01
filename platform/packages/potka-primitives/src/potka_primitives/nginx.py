@@ -1,4 +1,4 @@
-"""The faults of nginx's configuration.
+"""The faults of nginx's configuration, and the probe that has nginx check it.
 
 A configuration file is read as nginx reads it: words, quoted words, the
 three signs ``{``, ``}`` and ``;``, with comments passed over. A defect is
@@ -16,13 +16,27 @@ from typing import Annotated, Final, Literal
 
 from pydantic import AfterValidator, model_validator
 
-from potka_primitives.base import Effects, Facts, Params, Primitive, Requires
-from potka_primitives.context import Node
+from potka_primitives.base import (
+    LATE,
+    Effects,
+    Facts,
+    Params,
+    Primitive,
+    Probe,
+    Program,
+    Requires,
+    Verdict,
+)
+from potka_primitives.context import Node, Targets
 from potka_primitives.errors import Refusal
 from potka_primitives.files import REALPATH, placed, read_text
+from potka_primitives.units import SYSTEMCTL, unit_state
 from potka_primitives.values import AbsolutePath, below
 
 NGINX: Final = "/etc/nginx"
+UNIT: Final = "nginx.service"
+# The states of that unit in which nginx holds its port.
+SERVES: Final = frozenset({"active", "reloading"})
 SIGNS: Final = "{};"
 # The blocks whose entries are no directives.
 DATA_BLOCKS: Final = frozenset({"charset_map", "geo", "map", "split_clients", "types"})
@@ -372,4 +386,53 @@ class NginxSetUpstream(_Config[UpstreamParams]):
         return with_upstream(text, params.upstream)
 
 
+class ValidParams(Params):
+    """Whether nginx's configuration on the node must be valid."""
+
+    valid: bool = True
+    """Whether nginx's test must pass (true) or must not (false)."""
+
+
+class NginxConfigValid(Probe[ValidParams]):
+    """``nginx_config_valid``: whether nginx's own test of its configuration passes.
+
+    The command is the validator of the node's one patchable nginx path, run
+    as that path's user and group, which are never root. Its status 0 says
+    that the configuration is valid and 1 that it is not; 1 also comes when
+    that user may not open a log or a port the configuration names. A test
+    that does not end in time, as one of a host name that nobody resolves,
+    fails the probe, whatever is expected.
+
+    With nginx stopped, its test takes nginx's port for a moment, and nginx
+    could not start then. So while the agent works systemd is asked first,
+    and with ``nginx.service`` neither active nor reloading the probe fails
+    without the test.
+    """
+
+    name = "nginx_config_valid"
+    version = 1
+    Params = ValidParams
+    requires = Requires((SYSTEMCTL, Program("nginx", "nginx")), service="nginx")
+    reports = frozenset({"status", "service_down", "timed_out"})
+    expects = frozenset({"valid"})
+
+    def describe(self, params: ValidParams) -> str:
+        """One sentence that says what the probe asks with these parameters."""
+        does = "passes" if params.valid else "does not pass"
+        return f"Passes while nginx's test of its configuration on the node {params.node} {does}."
+
+    def _measure(self, targets: Targets, params: ValidParams) -> Verdict:
+        node = targets.node(params.node)
+        check = node.check
+        if targets.agent_works and unit_state(node, UNIT).active not in SERVES:
+            return Verdict("failed", None, {"service_down": 1})
+        ran = node.answered(check.argv, user=check.uid, group=check.gid)
+        if ran is None:
+            return LATE
+        ran.expect(0, 1)
+        as_asked = (ran.exit_code == 0) == params.valid
+        return Verdict("passed" if as_asked else "failed", None, {"status": ran.exit_code})
+
+
 PRIMITIVES: Final = (NginxCorruptConf, NginxSetUpstream)
+PROBES: Final = (NginxConfigValid,)

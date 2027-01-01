@@ -34,7 +34,7 @@ from typing import Any
 from potka_core.catalog.lint import EndpointView, Library, StepView, ToolView, lint
 from potka_core.images import TABLE, load_table
 from potka_primitives import library as steps
-from potka_primitives.base import Probe, Step
+from potka_primitives.base import Primitive, Probe, Step
 from potka_tools.registry import FORBIDDEN, REGISTRY, Registry, RegistryError, Tool, load_registry
 from potka_tools.template import standalone
 from potka_tools.values import below, normalize
@@ -154,7 +154,23 @@ def _step_view(step: type[Step[Any]]) -> StepView:
         asked = model.model_dump(mode="json", exclude=set(probe.expects))
         return json.dumps([probe.name, asked], sort_keys=True)
 
-    return StepView(problem=problem, service=step.requires.service, endpoints=endpoints, asks=asks)
+    def files(params: Mapping[str, JsonValue]) -> tuple[str, ...]:
+        try:
+            model = step.parameters(params)
+        except ValidationError:
+            return ()
+        made = step()
+        if isinstance(made, Primitive):
+            return made.side_effects(model).files
+        return made.compared(model) if isinstance(made, Probe) else ()
+
+    return StepView(
+        problem=problem,
+        service=step.requires.service,
+        endpoints=endpoints,
+        asks=asks,
+        files=files,
+    )
 
 
 def step_views(primitives: Iterable[type[Step[Any]]], probes: Iterable[type[Step[Any]]]) -> Library:

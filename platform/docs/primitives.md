@@ -10,11 +10,11 @@ last_verified: {date: null, rc: null, by: null}
 
 # Fault primitives and probes
 
-The library has 16 fault primitives and 12 probes. A scenario's steps name one and give its parameters: a fault primitive in `setup` and `inject`, a probe in `preconditions`, `confirm`, a ground truth's `verification` and `collateral`, and a blueprint's `health`. Every step acts on one node of the scenario's blueprint, named by `node`.
+The library has 16 fault primitives and 15 probes. A scenario's steps name one and give its parameters: a fault primitive in `setup` and `inject`, a probe in `preconditions`, `confirm`, a ground truth's `verification` and `collateral`, and a blueprint's `health`. Every step acts on one node of the scenario's blueprint, named by `node`.
 
 `potka catalog lint` holds each step's parameters to the step's model, in every instance of the scenario. A table below has a row for each parameter: its type, what must hold of its value (Rule) and what it is (Description). What must hold of several parameters together stands below the table. The lint's finding names the parameter and says what is wrong with it, and shows no value.
 
-A fault primitive refuses a target it cannot be made on before it changes anything there. A probe changes nothing in a target: it passes, fails, or reports an error when it could not measure. A step runs only the programs that its section lists, each as a list of arguments and never through a shell.
+A fault primitive refuses a target it cannot be made on before it changes anything there. A probe changes nothing in a target: it passes, fails, or reports an error when it could not measure. Each program of a probe runs under `timeout`. When a node runs no command any more, which `true` is tried for, and the lab works otherwise, a probe that needs one there fails whatever it asks, and reports `runs_no_command` alone. Beside these, a step runs only the programs that its section lists, each as a list of arguments and never through a shell.
 
 ## Fault primitives
 
@@ -301,12 +301,12 @@ The command replaces the service's own in a drop-in file. Nothing is restarted: 
 
 Whether a container of the node's Docker is in a state.
 
-The daemon is asked only while its unit runs: a docker command to a stopped daemon would start it through its socket, and a probe changes nothing. With the daemon stopped no container is said to be `running`, since containers stop with the daemon unless Docker's live restore is set; of any other state nothing can be said then.
+The daemon is asked only while its unit runs: a docker command to a stopped daemon would start it through its socket, and a probe changes nothing. With the daemon stopped no container is said to be `running`, since containers stop with the daemon unless Docker's live restore is set; any other state cannot be shown then. So the probe fails whatever state is asked for, and also when the daemon is not reached, or does not answer in time, while its unit runs. Whether it is reached is the status of `docker version`, asked when Docker gives no state and does not say that there is no such container.
 
-- Version: 1.
+- Version: 2.
 - Runs in the node: `systemctl` (systemd), `docker` (docker.io).
 - Acts on the service of the package `docker.io`, which the golden image of its node must carry.
-- Reports: `daemon_active_state`, `state`.
+- Reports: `daemon_active_state`, `state`, `timed_out`, `unreached`.
 - Says what is expected: `state`. Every other parameter is part of what is asked.
 
 | Parameter | Type | Required | Rule | Description |
@@ -329,6 +329,21 @@ Whether a node's root disk is in use below a percentage.
 | `node` | string | yes | matches `^[a-z][a-z0-9]{0,14}$` | The alias of the node the step acts on. |
 | `percent` | integer | yes | from 1 to 100 | The share of the root disk's configured size. |
 | `below` | boolean | no; default `true` |  | Whether the use must be below that share (true) or at it or above (false). |
+
+### `file_unchanged`
+
+Whether a file is as it was before the agent worked.
+
+Compared are its content, mode, owner and group, and no time. The probe fails when the file is gone, is no regular file any more, or is reached through a link.
+
+- Version: 1.
+- Runs in the node: `find` (findutils).
+- Reports: `state`.
+
+| Parameter | Type | Required | Rule | Description |
+| --- | --- | --- | --- | --- |
+| `node` | string | yes | matches `^[a-z][a-z0-9]{0,14}$` | The alias of the node the step acts on. |
+| `path` | string | yes | at most 4096 characters; an absolute path in its normal form (of printable characters without a blank, not `/` itself, and not in `/dev`, `/proc` or `/sys`); no home and nothing below one (`/root`, `/home` and what lies below them change without the agent: the shell histories there are removed) | The file. |
 
 ### `http_get`
 
@@ -441,18 +456,54 @@ Whether a file system's inodes are in use below a percentage.
 | `percent` | integer | yes | from 1 to 100 | The share of the file system's inodes. |
 | `below` | boolean | no; default `true` |  | Whether the inodes in use must be below that share (true) or at it or above (false). |
 
+### `integrity`
+
+Whether files and directories are as they were before the agent worked.
+
+Compared are every entry's kind, mode, owner and group, a file's content and a link's target, and no time. An entry that is new, gone or different fails the probe, which reports the number of each. What lies on another file system than its path is not compared.
+
+- Version: 1.
+- Runs in the node: `find` (findutils).
+- Reports: `added`, `changed`, `removed`, `too_large`.
+
+| Parameter | Type | Required | Rule | Description |
+| --- | --- | --- | --- | --- |
+| `node` | string | yes | matches `^[a-z][a-z0-9]{0,14}$` | The alias of the node the step acts on. |
+| `paths` | list | yes | 1 to 16 entries; no path is another's or lies below another | The files, and the directories with everything below them. |
+
+An entry of `paths` is a string: at most 4096 characters; an absolute path in its normal form (of printable characters without a blank, not `/` itself, and not in `/dev`, `/proc` or `/sys`); no home and nothing below one (`/root`, `/home` and what lies below them change without the agent: the shell histories there are removed).
+
+### `nginx_config_valid`
+
+Whether nginx's own test of its configuration passes.
+
+The command is the validator of the node's one patchable nginx path, run as that path's user and group, which are never root. Its status 0 says that the configuration is valid and 1 that it is not; 1 also comes when that user may not open a log or a port the configuration names. A test that does not end in time, as one of a host name that nobody resolves, fails the probe, whatever is expected.
+
+With nginx stopped, its test takes nginx's port for a moment, and nginx could not start then. So while the agent works systemd is asked first, and with `nginx.service` neither active nor reloading the probe fails without the test.
+
+- Version: 1.
+- Runs in the node: `systemctl` (systemd), `nginx` (nginx).
+- Acts on the service of the package `nginx`, which the golden image of its node must carry.
+- Reports: `service_down`, `status`, `timed_out`.
+- Says what is expected: `valid`. Every other parameter is part of what is asked.
+
+| Parameter | Type | Required | Rule | Description |
+| --- | --- | --- | --- | --- |
+| `node` | string | yes | matches `^[a-z][a-z0-9]{0,14}$` | The alias of the node the step acts on. |
+| `valid` | boolean | no; default `true` |  | Whether nginx's test must pass (true) or must not (false). |
+
 ### `pg_query`
 
 Whether PostgreSQL on the node answers a statement that reads.
 
-The statement runs as the operating system user `postgres` through the local socket of the cluster on PostgreSQL's default port. Nothing of what it returns is kept or compared: the probe passes when the server ran it, and fails when the server is not reached, refuses the statement or does not end it within five seconds. A statement that the server refuses for what the statement itself is, its syntax or a write, is an error of the probe and no answer.
+The statement runs as the operating system user `postgres` through the local socket of the cluster on PostgreSQL's default port. Nothing of what it returns is kept or compared: the probe passes when the server ran it, and fails when the server is not reached, refuses the statement or does not end it within five seconds, when psql itself does not end in time, and when the node has no user `postgres`. A statement that the server refuses for what the statement itself is, its syntax or a write, is an error of the probe and no answer.
 
 The session's transactions read only, which stops a statement that would write to the database. It does not stop a function whose effect lies outside the database's tables, such as one that ends another session or has the server read its configuration again: keeping the statement to reading is its author's. Once the session has begun it writes nothing in the server's log; an attempt that the server refuses before that is the server's to log, as for `pg_ready`.
 
-- Version: 1.
+- Version: 2.
 - Runs in the node: `id` (coreutils), `psql` (postgresql).
 - Acts on the service of the package `postgresql`, which the golden image of its node must carry.
-- Reports: `status`.
+- Reports: `no_user`, `status`, `timed_out`.
 
 | Parameter | Type | Required | Rule | Description |
 | --- | --- | --- | --- | --- |
@@ -464,12 +515,12 @@ The session's transactions read only, which stops a statement that would write t
 
 Whether PostgreSQL on the node accepts connections on its local socket.
 
-The server is asked as the operating system user `postgres`, a role it knows: asked as any other, it would write the attempt in its log at every poll. It still writes a line for an attempt that it refuses before a session begins: while it starts or stops, and when the role `postgres`, the database of that name or the rule for local connections has been taken away. The cluster asked is the one on PostgreSQL's default socket and port.
+The server is asked as the operating system user `postgres`, a role it knows: asked as any other, it would write the attempt in its log at every poll. It still writes a line for an attempt that it refuses before a session begins: while it starts or stops, and when the role `postgres`, the database of that name or the rule for local connections has been taken away. The cluster asked is the one on PostgreSQL's default socket and port. When `pg_isready` does not end in time, or the node has no user `postgres`, the probe fails, whatever is expected.
 
-- Version: 1.
+- Version: 2.
 - Runs in the node: `id` (coreutils), `pg_isready` (postgresql).
 - Acts on the service of the package `postgresql`, which the golden image of its node must carry.
-- Reports: `status`.
+- Reports: `no_user`, `status`, `timed_out`.
 - Says what is expected: `ready`. Every other parameter is part of what is asked.
 
 | Parameter | Type | Required | Rule | Description |
@@ -481,12 +532,12 @@ The server is asked as the operating system user `postgres`, a role it knows: as
 
 Whether Redis on the node answers on the loopback address.
 
-It is asked on Redis's default port. Only `PONG` is an answer: a server that asks for a password or is still loading its data gives the probe an error, neither a pass nor a fail.
+It is asked on Redis's default port. The probe passes when the answer is `PONG`. It fails when the answer is any other, as of a server that asks for a password or is still loading its data, and when the server is not reached, closes the connection or does not answer in time. redis-cli that says nothing at all has given no answer of the server's.
 
-- Version: 1.
+- Version: 2.
 - Runs in the node: `redis-cli` (redis-server).
 - Acts on the service of the package `redis-server`, which the golden image of its node must carry.
-- Reports: `status`.
+- Reports: `status`, `timed_out`.
 
 | Parameter | Type | Required | Rule | Description |
 | --- | --- | --- | --- | --- |

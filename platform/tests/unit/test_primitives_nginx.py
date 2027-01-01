@@ -6,12 +6,15 @@ from typing import Any
 
 import pytest
 from potka_incus.fake import FakeIncus
-from potka_primitives import files, library, nginx
-from potka_primitives.base import Effects, Requires
+from potka_incus.inside import Ended
+from potka_primitives import files, library, nginx, units
+from potka_primitives.base import Effects, Program, Requires, Verdict
 from potka_primitives.context import Targets
 from potka_primitives.errors import FaultFailed, Refusal, SetupRefused
-from potka_primitives.nginx import NginxCorruptConf, NginxSetUpstream
-from potka_testing.targets import INSTANCES, inside, run, state
+from potka_primitives.nginx import NginxConfigValid, NginxCorruptConf, NginxSetUpstream
+from potka_testing.outputs import output
+from potka_testing.target_units import SHOW, Units
+from potka_testing.targets import INSTANCES, Clock, inside, of_probe, run, state
 from pydantic import ValidationError
 
 PATH = "/etc/nginx/sites-available/default"
@@ -377,3 +380,122 @@ def test_an_upstream_is_a_host_or_an_address_a_colon_and_a_port(value: str) -> N
         upstream(value)
     for good in ("127.0.0.1:8099", "app.internal:1", "h:65535"):
         assert upstream(good).upstream == good
+
+
+TEST = ("nginx", "-t")
+ASKED_FIRST = (*SHOW, "nginx.service")
+
+
+def checked(clock: Clock | None = None) -> tuple[FakeIncus, Targets, Units]:
+    fake, targets = run(programs=("nginx", "systemctl"), asked_from=(), clock=clock)
+    return fake, targets, Units(inside(fake, "web"))
+
+
+def valid(**more: Any) -> Any:
+    return NginxConfigValid.parameters({"node": "web", **more})
+
+
+def test_a_configuration_is_valid_when_nginx_s_own_test_passes() -> None:
+    fake, targets, _ = checked()
+    within, probe = inside(fake, "web"), NginxConfigValid()
+    asks = Requires((units.SYSTEMCTL, Program("nginx", "nginx")), "nginx")
+    assert NginxConfigValid.requires == asks and valid().valid is True
+    held = state(fake, "web")
+    for name, status in (("nginx-test-valid", 0), ("nginx-test-invalid", 1)):
+        within.on(list(TEST), **vars(output(name).ended()))
+        for asked in (True, False):
+            outcome = "passed" if asked == (status == 0) else "failed"
+            verdict = probe.run(targets, valid(valid=asked))
+            assert (verdict.outcome, verdict.reason, verdict.facts) == (
+                outcome,
+                None,
+                {"status": status},
+            )
+            assert output(name).content in verdict.raw and "nginx.conf" not in repr(verdict)
+    # It runs as the path's user and group, in a directory that user may stand in, and
+    # changes nothing; systemd is asked nothing while the agent does not work.
+    assert {of_probe(one.argv) for one in within.executions} == {TEST}
+    assert {(one.user, one.group, one.cwd) for one in within.executions} == {(987, 986, "/")}
+    assert state(fake, "web") == held
+    within.on(list(TEST), 2)
+    assert probe.run(targets, valid()) == Verdict("error", "command_failed")
+    within.on(list(TEST), 127)
+    assert probe.run(targets, valid()) == Verdict("error", "tool_missing")
+    for wrong in ({"valid": "yes"}, {"valid": 1}, {"path": "/etc/nginx/nginx.conf"}):
+        with pytest.raises(ValidationError):
+            valid(**wrong)
+
+
+@pytest.mark.parametrize(
+    ("active", "tested"),
+    [
+        ("active", True),
+        ("reloading", True),
+        ("activating", False),
+        ("deactivating", False),
+        ("inactive", False),
+        ("failed", False),
+        ("maintenance", False),
+        (None, False),
+    ],
+)
+def test_while_the_agent_works_nginx_s_port_is_taken_from_nobody(
+    active: str | None, tested: bool
+) -> None:
+    fake, targets, table = checked()
+    within = inside(fake, "web")
+    if active is not None:
+        table.add("nginx.service", active=active)
+    within.on(list(TEST), 0)
+    at_work = targets.at("resolution.0", agent_works=True)
+    for asked in (True, False):
+        verdict = NginxConfigValid().run(at_work, valid(valid=asked))
+        down = Verdict("failed", None, {"service_down": 1})
+        assert verdict == (
+            Verdict("passed" if asked else "failed", None, {"status": 0}) if tested else down
+        )
+    ran = [of_probe(one.argv) for one in within.executions]
+    assert ran == [ASKED_FIRST, *([TEST] if tested else [])] * 2 and table.asked == []
+    # At every other moment the test runs with nginx down too.
+    assert (
+        NginxConfigValid().run(targets.at("confirm.0", agent_works=False), valid()).outcome
+        == "passed"
+    )
+
+
+def test_a_test_of_nginx_s_that_does_not_end_fails_and_a_silent_systemd_says_nothing() -> None:
+    clock = Clock()
+    fake, targets, _ = checked(clock)
+
+    def hangs(_: Any, asked: Any) -> Ended:
+        clock.now += 10
+        return Ended(124)
+
+    inside(fake, "web").answer(hangs)
+    for asked in (True, False):
+        verdict = NginxConfigValid().run(targets, valid(valid=asked))
+        assert verdict == Verdict("failed", None, {"timed_out": 1})
+    at_work = targets.at("resolution.0", agent_works=True)
+    assert NginxConfigValid().run(at_work, valid()) == Verdict("error", "timed_out")
+    # With nginx up while the agent works, it is again the test that does not end.
+    fake, targets, table = checked(clock)
+    table.add("nginx.service")
+    inside(fake, "web").answer(
+        lambda within, asked: hangs(within, asked) if asked.argv[-2:] == TEST else None
+    )
+    at_work = targets.at("resolution.0", agent_works=True)
+    assert NginxConfigValid().run(at_work, valid()) == Verdict("failed", None, {"timed_out": 1})
+    # Killed before its limit, it was ended by something else.
+    fake, targets, _ = checked()
+    inside(fake, "web").on(list(TEST), 137)
+    assert NginxConfigValid().run(targets, valid()) == Verdict("error", "command_failed")
+
+
+def test_a_node_without_a_described_check_is_not_asked() -> None:
+    fake, targets, _ = checked()
+    params = NginxConfigValid.parameters({"node": "db"})
+    assert NginxConfigValid().run(targets, params) == Verdict("error", "not_described")
+    assert inside(fake, "db").executions == []
+    said = [NginxConfigValid().describe(valid(valid=one)) for one in (True, False)]
+    assert " passes." in said[0] and " does not pass." in said[1]
+    assert all(one.count(".") == 1 and " web " in one for one in said)

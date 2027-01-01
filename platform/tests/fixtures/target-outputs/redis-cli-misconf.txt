@@ -1,0 +1,6 @@
+source: manual
+status: 0
+stream: stdout
+---
+MISCONF Redis is configured to save RDB snapshots, but it's currently unable to persist to disk.
+

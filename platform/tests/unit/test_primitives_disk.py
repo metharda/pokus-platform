@@ -26,7 +26,7 @@ from potka_primitives.files import REALPATH
 from potka_testing.fixture_catalog import copy_fixture, edit_yaml
 from potka_testing.outputs import output
 from potka_testing.target_disk import Disk
-from potka_testing.targets import INSTANCES, PROJECT, inside, run, state
+from potka_testing.targets import INSTANCES, PROJECT, inside, of_probe, run, state
 from potka_testing.tool_views import TOOLS
 from pydantic import ValidationError
 
@@ -649,7 +649,7 @@ def test_the_probe_of_inodes_measures_inside_the_target_and_changes_nothing() ->
     assert probe.run(targets, asked(50)) == Verdict("failed", None, facts)
     assert probe.run(targets, asked(50, below=False)) == Verdict("passed", None, facts)
     assert probe.run(targets, asked(51, path="/srv")).outcome == "passed"
-    assert ran(fake) == [(*STAT[:4], "/")] * 3 + [STAT]
+    assert [of_probe(argv) for argv in ran(fake)] == [(*STAT[:4], "/")] * 3 + [STAT]
     assert state(fake, "db") == before
     assert asked(50).path == "/"
     for path in ("relative", "/proc", "//", ""):

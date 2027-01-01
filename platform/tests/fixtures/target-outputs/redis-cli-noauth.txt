@@ -1,0 +1,6 @@
+source: manual
+status: 0
+stream: stdout
+---
+NOAUTH Authentication required.
+

@@ -136,7 +136,11 @@ def test_what_systemd_keeps_of_a_mask_or_of_a_unit_no_longer_enabled_is_declared
         files=(f"/etc/systemd/system/{UNIT}",), units=(UNIT,)
     )
     assert primitive.side_effects(act("disable")) == Effects(
-        units=(UNIT,), other=("the links that enable the unit",)
+        files=(
+            "/etc/systemd/system",
+            *(f"/etc/rc{level}.d" for level in (0, 1, 2, 3, 4, 5, 6, "S")),
+        ),
+        units=(UNIT,),
     )
 
 

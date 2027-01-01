@@ -14,15 +14,16 @@ from potka_core.images import load_table
 from potka_incus import client as incus
 from potka_incus.fake import FakeIncus
 from potka_incus.inside import Ended, Execution, Inside
-from potka_primitives import context, files, library, network
+from potka_primitives import context, files, library, network, trees
 from potka_primitives.base import BASE_IMAGE, Primitive
 from potka_primitives.context import Targets
 from potka_primitives.errors import FaultFailed, SetupRefused, TargetFailure
 from potka_primitives.values import below
 from potka_testing import outputs
 from potka_testing.target_disk import Disk
+from potka_testing.target_trees import Trees
 from potka_testing.target_units import Files, Units
-from potka_testing.targets import INSTANCES, asking, inside, run, state
+from potka_testing.targets import INSTANCES, asking, inside, of_probe, run, state
 from potka_testing.tool_views import LIBRARY
 
 MARK = "zqmarked"
@@ -68,11 +69,14 @@ FAULTS: dict[str, dict[str, Any]] = {
 PROBES: dict[str, dict[str, Any]] = {
     "container_state": {"container": "web", "state": "running"},
     "disk_usage_below": {"percent": 90},
+    "file_unchanged": {"path": "/etc/app.conf"},
     "http_get": {"endpoint": "site", "status": 200, "body_matches": MARK},
     "http_post": {"endpoint": "items", "body": "{}", "status": 201},
     "http_redirect_chain": {"endpoint": "site", "status": 200},
     "http_roundtrip": {"send": "items", "read": "items", "field": "name"},
     "inode_usage_below": {"path": "/srv", "percent": 90},
+    "integrity": {"paths": ["/etc/nginx", "/etc/app.conf"]},
+    "nginx_config_valid": {},
     "pg_query": {"database": "appdb", "query": "SELECT 1"},
     "pg_ready": {},
     "redis_ping": {},
@@ -87,6 +91,7 @@ OTHERWISE: dict[str, dict[str, Any]] = {
     "http_post": {"status": 500},
     "http_redirect_chain": {"status": None, "cycle": True, "first": "/new"},
     "inode_usage_below": {"percent": 1, "below": False},
+    "nginx_config_valid": {"valid": False},
     "pg_ready": {"ready": False},
     "tcp_connect": {"open": False},
     "unit_state": {"state": "failed"},
@@ -96,9 +101,11 @@ PROGRAMS = (
     "chown",
     "docker",
     "fallocate",
+    "find",
     "findmnt",
     "id",
     "mkdir",
+    "nginx",
     "pg_isready",
     "psql",
     "realpath",
@@ -119,6 +126,7 @@ ASKED: dict[tuple[str, ...], str] = {
     ("id", "--user", "--", "postgres"): "id-number",
     ("id", "--group", "--", "postgres"): "id-number-group",
     ("redis-cli", "ping"): "redis-cli-pong",
+    ("nginx", "-t"): "nginx-test-valid",
 }
 STATEMENT = (
     "psql",
@@ -158,6 +166,7 @@ def prepared(writable: tuple[str, ...] = DECLARED) -> tuple[FakeIncus, Targets, 
     within = inside(fake, "web")
     Files(within)
     Disk(within, inodes=1_000_000, taken=1000)
+    Trees(within)
     table = Units(within)
     for unit in ("nginx.service", PG, "redis-server.service", "docker.socket", "docker.service"):
         table.add(unit)
@@ -178,6 +187,10 @@ def prepared(writable: tuple[str, ...] = DECLARED) -> tuple[FakeIncus, Targets, 
     for argv, name in ASKED.items():
         within.on(list(argv), **vars(outputs.output(name).ended()))
     within.on(list(STATEMENT), 0)
+    # What the probes compare is captured on the node as it is now.
+    paths = ("/etc/nginx", "/etc/app.conf")
+    targets = targets.with_baseline(trees.capture(targets, {"web": paths}))
+    within.executions.clear()
     return fake, targets, table
 
 
@@ -196,7 +209,7 @@ def made(name: str) -> tuple[FakeIncus, Primitive[Any], Any, Callable[[], Any]]:
 
 def test_the_library_and_the_lint_s_lists_agree() -> None:
     assert set(FAULTS) == set(library.PRIMITIVES) and len(FAULTS) == 16
-    assert set(PROBES) == set(library.PROBES) and len(PROBES) == 12
+    assert set(PROBES) == set(library.PROBES) and len(PROBES) == 15
     assert set(lint.PRIMITIVES) - set(library.PRIMITIVES) == NOT_BUILT
     assert set(library.PRIMITIVES) <= lint.PRIMITIVES
     assert NOT_BUILT == lint.LOAD_PRIMITIVES | set(lint.TOOLS) | lint.UNSUPPORTED
@@ -263,6 +276,8 @@ def test_a_probe_changes_nothing_and_runs_only_the_programs_it_names(
     # The one value a probe makes anew is made from the time.
     monkeypatch.setattr(network, "time_ns", lambda: 1)
     fake, targets, table = prepared()
+    # While the agent works a probe may have to ask more before it asks.
+    targets = targets.at("resolution.0", agent_works=True)
     within = inside(fake, "web")
     probe = library.probe(name)
     params = probe.parameters({"node": "web", **PROBES[name]})
@@ -270,8 +285,8 @@ def test_a_probe_changes_nothing_and_runs_only_the_programs_it_names(
     verdict = probe.run(targets, params)
     assert (verdict.outcome, verdict.reason) == ("passed", None), name
     assert state(fake, "web") == held and (table.units, table.asked) == (units, [])
-    ran = {asked.argv[0] for asked in within.executions}
-    assert ran <= {program.name for program in probe.requires.programs}, sorted(ran)
+    ran = {of_probe(asked.argv)[0] for asked in within.executions}
+    assert ran == {program.name for program in probe.requires.programs}, sorted(ran)
     # On the probe client it runs each program it names there, always with a limit.
     beside = asking(fake)
     assert {asked.argv[0] for asked in beside.executions} <= {"timeout"}
@@ -430,9 +445,11 @@ def test_every_program_of_the_library_is_the_service_s_own_or_in_every_golden_im
         "chown": "coreutils",
         "docker": "docker.io",
         "fallocate": "util-linux",
+        "find": "findutils",
         "findmnt": "util-linux",
         "id": "coreutils",
         "mkdir": "coreutils",
+        "nginx": "nginx",
         "pg_isready": "postgresql",
         "psql": "postgresql",
         "realpath": "coreutils",
@@ -466,7 +483,7 @@ def test_every_kept_output_is_named_where_tests_read_it_and_none_is_confirmed_by
     # Written by hand, but for what one program answered outside a target.
     recorded = [name for name in outputs.names() if name not in outputs.manual()]
     assert recorded == [name for name in outputs.names() if name.startswith("realpath-")]
-    assert (len(outputs.manual()), len(recorded)) == (34, 27)
+    assert (len(outputs.manual()), len(recorded)) == (42, 27)
     assert outputs.unconfirmed() == outputs.names()
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import shutil
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -334,8 +335,8 @@ def test_the_scenarios_of_a_blueprint_settle_for_one_time(catalog: Path) -> None
 
 def needs(where: str) -> str:
     return (
-        f"{where}: nginx_config_valid needs one patchable path of the format nginx with a"
-        " validator on the node web"
+        f"{where}: nginx_config_valid needs one patchable path of the format nginx whose"
+        " validator begins with nginx -t on the node web"
     )
 
 
@@ -353,6 +354,15 @@ def test_nginx_is_tested_by_the_validator_of_its_one_path(catalog: Path) -> None
     edit_yaml(catalog, WEB, without)
     assert found(catalog, "nginx") == checks()
     (catalog / WEB).write_bytes(kept)
+
+    # The probe runs nginx's test and no other program.
+    def validated(data: Any, argv: list[str]) -> None:
+        data["nodes"][0]["patchable_paths"][0]["validator"] = argv
+
+    for other in (["/usr/sbin/nginx", "-t"], ["nginx"], ["nginx", "-s", "stop"]):
+        edit_yaml(catalog, WEB, partial(validated, argv=other))
+        assert found(catalog, "nginx") == checks()
+        (catalog / WEB).write_bytes(kept)
     edit_yaml(catalog, WEB, lambda data: data["nodes"][0]["patchable_paths"].pop(0))
     assert found(catalog, "nginx") == checks()
     (catalog / WEB).write_bytes(kept)
@@ -368,7 +378,7 @@ def test_nginx_is_tested_by_the_validator_of_its_one_path(catalog: Path) -> None
 
 
 def breaks(root: Path, phase: str = "setup", **params: Any) -> None:
-    given = {"node": "web", "path": "/etc/fixture-app"} | params
+    given = {"node": "web", "path": "/etc/nginx/sites-available"} | params
     step = {"primitive": "permissions.break", "params": given}
     edit_yaml(root, ONE, lambda data: data.update({phase: [*data[phase], step]}))
 
@@ -506,6 +516,120 @@ def test_the_views_say_what_each_probe_asks() -> None:
     fault: Mapping[str, JsonValue] = {"node": "web", "unit": "a.service", "action": "stop"}
     view = LIBRARY.primitives["systemd.action"]
     assert (view.problem(fault), view.asks(fault), view.endpoints(fault)) == ((), None, ())
+
+
+def compares(place: str, name: str, step: str) -> tuple[str, str]:
+    return TRUTH, f"{place}: {name} compares a path that {step} changes, or one above or below it"
+
+
+@pytest.mark.parametrize(
+    ("path", "compared", "meets"),
+    [
+        ("/etc/fixture-app/app.conf", ["/etc/fixture-app"], True),
+        ("/etc/fixture-app/app.conf", ["/etc/fixture-app/app.conf"], True),
+        ("/etc/fixture-app/app.conf", ["/etc/fixture-app/app.conf/x"], True),
+        ("/etc/fixture-app/app.conf", ["/srv/a", "/etc/fixture-app"], True),
+        ("/etc/fixture-app/app.conf", ["/etc/fixture-app/app.conf2", "/etc/fixture"], False),
+    ],
+)
+def test_no_step_changes_what_is_compared(
+    catalog: Path, path: str, compared: list[str], meets: bool
+) -> None:
+    write = {"primitive": "file.write", "params": {"node": "web", "path": path, "content": "x"}}
+    whole = [probe("integrity", node="web", paths=compared)]
+    alone = [probe("file_unchanged", node="web", path=one) for one in compared]
+    for probes, at in ((whole, 0), (alone, len(compared) - 1)):
+        put(catalog, TRUTH, "collateral", *probes)
+        for phase, index in (("setup", 0), ("inject", 2)):
+            edit_yaml(catalog, ONE, partial(only, phase, write))
+            met = compares(f"collateral.{at}", probes[at]["probe"], f"{phase}.{index} (file.write)")
+            assert found(catalog, "compared") == ([met] if meets else [])
+
+
+def only(phase: str, step: dict[str, Any], data: Any) -> None:
+    """Let STEP be the one step of PHASE that is added to the scenario's own two."""
+    data.update(setup=[], inject=data["inject"][:2])
+    data[phase].append(step)
+
+
+def test_what_is_compared_is_checked_on_one_node_and_in_every_instance(catalog: Path) -> None:
+    def parameters(data: Any) -> None:
+        data["parameters"]["dir"] = {"type": "choice", "values": ["a", "b"]}
+        path = "/etc/fixture-app/${dir}.conf"
+        params = {"node": "web", "path": path, "content": "x"}
+        data["setup"].append({"primitive": "file.write", "params": params})
+
+    edit_yaml(catalog, ONE, parameters)
+    met = [compares("collateral.0", "file_unchanged", "setup.0 (file.write)")]
+    # One value of the parameter is enough, and one instance gives both steps the same.
+    for path, wanted in (
+        ("/etc/fixture-app/b.conf", met),
+        ("/etc/fixture-app/c.conf", []),
+        ("/etc/fixture-app/${dir}.conf", met),
+        ("/etc/fixture-app/${dir}${dir}.conf", []),
+    ):
+        put(catalog, TRUTH, "collateral", probe("file_unchanged", node="web", path=path))
+        assert found(catalog, "compared") == wanted, path
+
+    def beside(data: Any) -> None:
+        data["nodes"].append(copy.deepcopy(data["nodes"][0]) | {"alias": "other"})
+
+    edit_yaml(catalog, WEB, beside)
+    other = probe("integrity", node="other", paths=["/etc/fixture-app"])
+    put(catalog, TRUTH, "collateral", other)
+    assert found(catalog, "compared") == []
+
+
+def test_a_step_and_a_probe_with_too_many_instances_together_are_a_finding(
+    catalog: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(rules, "MAX_COMBINATIONS", 3)
+
+    def parameters(data: Any) -> None:
+        for name in ("one", "two"):
+            data["parameters"][name] = {"type": "choice", "values": ["a", "b"]}
+        params = {"node": "web", "path": "/etc/fixture-app/${one}", "content": "x"}
+        data["setup"].append({"primitive": "file.write", "params": params})
+
+    edit_yaml(catalog, ONE, parameters)
+    put(catalog, TRUTH, "collateral", probe("file_unchanged", node="web", path="/srv/${two}"))
+    # The scenario's own fault has a parameter too.
+    assert found(catalog, "compared") == [
+        (
+            TRUTH,
+            f"collateral.0: file_unchanged and {place} have more than 3 combinations of parameter"
+            " values: they cannot all be checked",
+        )
+        for place in ("inject.0", "setup.0")
+    ]
+
+
+def test_a_unit_that_is_disabled_changes_the_directory_of_its_links(catalog: Path) -> None:
+    def disabled(action: str) -> None:
+        params = {"node": "web", "unit": "nginx.service", "action": action}
+        step = {"primitive": "systemd.action", "params": params}
+        edit_yaml(catalog, ONE, lambda data: data.update(setup=[step]))
+
+    unit = "/etc/systemd/system/fixture-app.service"
+    put(catalog, TRUTH, "collateral", probe("integrity", node="web", paths=[unit]))
+    disabled("disable")
+    assert found(catalog, "compared") == [
+        compares("collateral.0", "integrity", "setup.0 (systemd.action)")
+    ]
+    # A mask is one link, of the masked unit's own name; stopping a unit writes nothing.
+    for action in ("mask", "stop"):
+        disabled(action)
+        assert found(catalog, "compared") == []
+
+
+def test_the_views_say_which_files_a_step_changes_or_compares() -> None:
+    write = {"node": "web", "path": "/srv/x", "content": ""}
+    assert LIBRARY.primitives["file.write"].files(write) == ("/srv/x",)
+    assert LIBRARY.primitives["file.write"].files({"node": "web"}) == ()
+    given: Mapping[str, JsonValue] = {"node": "web", "paths": ["/srv/a", "/srv/b"]}
+    assert LIBRARY.probes["integrity"].files(given) == ("/srv/a", "/srv/b")
+    assert LIBRARY.probes["file_unchanged"].files({"node": "web", "path": "/srv"}) == ("/srv",)
+    assert LIBRARY.probes["unit_state"].files(NGINX_RUNS) == ()
 
 
 def test_a_view_that_says_nothing_of_endpoints_finds_nothing(catalog: Path) -> None:

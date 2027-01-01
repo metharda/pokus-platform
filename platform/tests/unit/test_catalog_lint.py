@@ -318,8 +318,7 @@ def test_every_primitive_and_probe_name_is_accepted(catalog: Path) -> None:
 def test_a_ground_truth_uses_only_its_scenarios_parameters(catalog: Path) -> None:
     def declared(d: Any) -> None:
         d["fault"]["location"] = "/etc/nginx/${section}.conf"
-        d["verification"][0]["params"]["note"] = "${defect} in ${section}, 5 $$"
-        d["collateral"][0]["params"]["paths"].append("/srv/${section}")
+        d["collateral"][0]["params"]["paths"] += ["/srv/${section}", "/srv/$$/${defect}-${section}"]
         for kind in ("acceptable", "then_required", "harmful"):
             d["actions"][kind][0]["args"]["node"] = "${section}"
 
@@ -416,7 +415,7 @@ def test_a_control_scenario_accepts_none_only_has_no_action_and_injects_nothing(
 def test_a_control_scenario_may_prepare_its_target(catalog: Path) -> None:
     def prepared(d: Any) -> None:
         edit = {"edit": "set_key", "key": "workers", "value": "2"}
-        prepared_file = {"node": "web", "path": "/etc/fixture-app/app.conf", "edits": [edit]}
+        prepared_file = {"node": "web", "path": "/srv/fixture-app/index.html", "edits": [edit]}
         d["setup"].append({"primitive": "file.mutate", "params": prepared_file})
         d["preconditions"].append({"probe": "load_below", "params": {"node": "web"}})
 

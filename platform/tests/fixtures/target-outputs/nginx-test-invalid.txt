@@ -1,0 +1,6 @@
+source: manual
+status: 1
+stream: stderr
+---
+nginx: [emerg] unexpected "}" in /etc/nginx/sites-enabled/default:6
+nginx: configuration file /etc/nginx/nginx.conf test failed

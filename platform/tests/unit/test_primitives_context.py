@@ -10,7 +10,7 @@ import pytest
 from potka_incus import client as incus
 from potka_incus.inside import REALPATH_SAYS, Ended, Execution, Inside
 from potka_primitives import context
-from potka_primitives.context import ENVIRONMENT, Node, Ran, Targets
+from potka_primitives.context import ENVIRONMENT, Check, Node, Ran, Targets
 from potka_primitives.errors import (
     FAILURES,
     REASONS,
@@ -19,7 +19,7 @@ from potka_primitives.errors import (
     TargetFailure,
     UnknownNode,
 )
-from potka_testing.targets import INSTANCES, Clock, inside, install, run
+from potka_testing.targets import INSTANCES, Clock, asking, inside, install, run
 
 WEB = INSTANCES["web"]
 EXEC = f"/1.0/instances/{WEB}/exec"
@@ -684,6 +684,7 @@ def test_install_puts_a_program_where_the_images_have_it() -> None:
 # Commands with a limit
 
 LIMITED = ["timeout", "--kill-after=2s", "7s", "stat", "--", PLACE]
+TEN = ["timeout", "--kill-after=2s", "10s"]
 
 
 def limited(ended: Ended, seconds: float, *, sized: bool = True) -> tuple[Any, Any]:
@@ -708,6 +709,46 @@ def test_a_limit_is_a_second_or_more(limit: int) -> None:
     assert within.executions == []
 
 
+def test_the_nodes_of_a_probe_give_every_command_a_limit() -> None:
+    fake, targets = run(asked_from=("curl",))
+    asks = targets.at("confirm.0", agent_works=True)
+    probe = asks.measured()
+    assert (targets.agent_works, asks.agent_works, probe.agent_works) == (False, True, True)
+    web, client = inside(fake, "web"), asking(fake)
+    for within in (web, client):
+        within.on([*TEN, "stat", "--", PLACE], 0, b"a\n")
+        within.on(LIMITED, 0, b"b\n")
+        within.on(["stat", "--", PLACE], 0, b"c\n")
+    for node in (probe.node("web"), probe.probe_client()):
+        assert node.run(["stat", "--", PLACE]).stdout == b"a\n"
+        assert node.run(["stat", "--", PLACE], limit=7).stdout == b"b\n"
+    each = b"stat: status 0\na\n\nstat: status 0\nb\n"
+    assert probe.outputs == each + b"\n" + each
+    # The nodes it was made from are as they were, and two probes share nothing.
+    assert targets.node("web").run(["stat", "--", PLACE]).stdout == b"c\n"
+    assert asks.outputs == targets.outputs == asks.measured().outputs == b""
+
+
+def test_a_node_s_check_is_nginx_s_and_never_root_s() -> None:
+    _, targets = run(asked_from=())
+    assert targets.node("web").check == Check(("nginx", "-t"), 987, 986)
+    with pytest.raises(Refusal) as refused:
+        _ = targets.node("db").check
+    assert (str(refused.value), refused.value.alias) == ("not_described", "db")
+    for uid, gid in ((0, 986), (987, 0), (-1, 986)):
+        with pytest.raises(ValueError, match="never runs as root"):
+            Check(("nginx", "-t"), uid, gid)
+    for argv in (
+        (),
+        ("nginx",),
+        ("nginx", "-s", "stop"),
+        ("/usr/sbin/nginx", "-t"),
+        ("sh", "-c", "nginx -t"),
+    ):
+        with pytest.raises(ValueError, match="a check is nginx's test"):
+            Check(argv, 987, 986)
+
+
 def test_a_command_with_a_limit_runs_under_timeout() -> None:
     node, within = limited(Ended(3, b"out", b"err"), 1)
     ran = node.run(["stat", "--", PLACE], limit=7, user=5, group=6, cwd="/etc")
@@ -725,6 +766,8 @@ def test_a_command_with_a_limit_runs_under_timeout() -> None:
         # Ended before the limit, it was not ended by it: the status is its own.
         (124, 6.9, None),
         (137, 6.9, None),
+        # A command is killed two seconds after the limit, and not before.
+        (137, 8.9, None),
         (0, 9, None),
         (125, 9, None),
         (126, 1, "tool_missing"),
@@ -743,6 +786,14 @@ def test_a_command_ended_at_its_limit_is_told_from_every_other(
     assert clean(refused.value) == reason
     said = (refused.value.alias, refused.value.program, refused.value.status)
     assert said == ("web", "stat", status)
+
+
+def test_a_command_that_wrote_too_much_until_its_limit_did_not_end_unless_asked() -> None:
+    node, _ = limited(Ended(124, b"x" * (context.KEEP + 1)), 7)
+    for first, reason in ((False, "timed_out"), (True, "unexpected_output")):
+        with pytest.raises(Refusal) as refused:
+            node.run(["stat", "--", PLACE], limit=7, large_first=first)
+        assert clean(refused.value) == reason
 
 
 @pytest.mark.parametrize("sized", [True, False])

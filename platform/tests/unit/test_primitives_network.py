@@ -563,12 +563,12 @@ def test_every_value_is_new_and_looks_like_an_item(monkeypatch: pytest.MonkeyPat
     answering(fake, shop)
     monkeypatch.setattr(network, "time_ns", lambda: 5)
     for moment in ("poll 1 1", "poll 13 1", "final 0 1", "poll 1 1"):
-        assert trip(targets.at(moment))[0] == "passed"
+        assert trip(targets.at(moment, agent_works=False))[0] == "passed"
     first, *others, again = shop.names
     # The key, the moment and the time make it; the same three give the same.
     assert again == first and len({first, *others}) == 3
     monkeypatch.setattr(network, "time_ns", lambda: 6)
-    trip(targets.at("poll 1 1"))
+    trip(targets.at("poll 1 1", agent_works=False))
     assert shop.names[-1] != first
     for value in shop.names:
         one, two, number = value.split("-")

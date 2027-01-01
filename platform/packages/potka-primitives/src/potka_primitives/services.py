@@ -25,6 +25,7 @@ from typing import Annotated, Final, Literal
 from pydantic import AfterValidator, Field, model_validator
 
 from potka_primitives.base import (
+    LATE,
     Effects,
     Facts,
     Params,
@@ -478,14 +479,18 @@ class ContainerState(Probe[ContainerStateParams]):
     stopped daemon would start it through its socket, and a probe
     changes nothing. With the daemon stopped no container is said to be
     ``running``, since containers stop with the daemon unless Docker's
-    live restore is set; of any other state nothing can be said then.
+    live restore is set; any other state cannot be shown then. So the probe
+    fails whatever state is asked for, and also when the daemon is not
+    reached, or does not answer in time, while its unit runs. Whether it is
+    reached is the status of ``docker version``, asked when Docker gives no
+    state and does not say that there is no such container.
     """
 
     name = "container_state"
-    version = 1
+    version = 2
     Params = ContainerStateParams
     requires = Requires((SYSTEMCTL, DOCKER), service="docker.io")
-    reports = frozenset({"daemon_active_state", "state"})
+    reports = frozenset({"daemon_active_state", "state", "timed_out", "unreached"})
     expects = frozenset({"state"})
     words = frozenset({*ACTIVE_STATES, *CONTAINER_STATES, ABSENT})
 
@@ -500,10 +505,8 @@ class ContainerState(Probe[ContainerStateParams]):
         node = targets.node(params.node)
         daemon = unit_state(node, DOCKER_UNITS[1]).active
         if daemon not in RUNNING:
-            if params.state != "running":
-                raise Refusal("unit_not_active")
             return Verdict("failed", None, {"daemon_active_state": daemon})
-        ran = node.run(
+        ran = node.answered(
             [
                 "docker",
                 "inspect",
@@ -513,6 +516,8 @@ class ContainerState(Probe[ContainerStateParams]):
                 params.container,
             ]
         )
+        if ran is None:
+            return LATE
         if ran.exit_code == 0:
             said = ran.text()
             # One of Docker's words and a line's end, and nothing else.
@@ -522,6 +527,14 @@ class ContainerState(Probe[ContainerStateParams]):
         elif ran.said("No such container"):
             found = ABSENT
         else:
+            if ran.exit_code == 1:
+                # No sentence of Docker's is relied on: the client ends with 0 when the
+                # daemon answered it, and with 1 when it did not.
+                asked = node.answered(["docker", "version"])
+                if asked is None:
+                    return LATE
+                if asked.exit_code == 1:
+                    return Verdict("failed", None, {"daemon_active_state": daemon, "unreached": 1})
             raise Refusal("command_failed", program="docker", status=ran.exit_code)
         return Verdict(
             "passed" if found == params.state else "failed",
@@ -530,20 +543,29 @@ class ContainerState(Probe[ContainerStateParams]):
         )
 
 
-def account(node: Node, name: str) -> tuple[int, int]:
+def account(node: Node, name: str) -> tuple[int, int] | None:
     """The numbers of an operating system user of the node and of that user's group.
 
+    None when the node has no such user.
+
     Raises:
-        Refusal: ``command_failed`` (no such user among the reasons), or
-            ``unexpected_output`` for an answer that is no number.
+        Refusal: ``command_failed``, or ``unexpected_output`` for an
+            answer that is no number.
     """
     found: list[int] = []
     for which in ("--user", "--group"):
-        said = _NUMBER.fullmatch(node.run(["id", which, "--", name]).expect(0).text())
+        ran = node.run(["id", which, "--", name])
+        if ran.exit_code == 1 and ran.said("no such user"):
+            return None
+        said = _NUMBER.fullmatch(ran.expect(0).text())
         if said is None:
             raise Refusal("unexpected_output", program="id", status=0)
         found.append(int(said[1]))
     return found[0], found[1]
+
+
+# PostgreSQL's operating system user is gone, as which its local socket is asked.
+NO_USER: Final = Verdict("failed", None, {"no_user": 1})
 
 
 class ReadyParams(Params):
@@ -562,14 +584,16 @@ class PgReady(Probe[ReadyParams]):
     before a session begins: while it starts or stops, and when the role
     ``postgres``, the database of that name or the rule for local
     connections has been taken away. The cluster asked is the one on
-    PostgreSQL's default socket and port.
+    PostgreSQL's default socket and port. When ``pg_isready`` does not
+    end in time, or the node has no user ``postgres``, the probe fails,
+    whatever is expected.
     """
 
     name = "pg_ready"
-    version = 1
+    version = 2
     Params = ReadyParams
     requires = Requires((ID, PG_ISREADY), service="postgresql")
-    reports = frozenset({"status"})
+    reports = frozenset({"status", "timed_out", "no_user"})
     expects = frozenset({"ready"})
 
     def describe(self, params: ReadyParams) -> str:
@@ -579,8 +603,12 @@ class PgReady(Probe[ReadyParams]):
 
     def _measure(self, targets: Targets, params: ReadyParams) -> Verdict:
         node = targets.node(params.node)
-        user, group = account(node, POSTGRES)
-        ran = node.run(["pg_isready"], cwd="/", user=user, group=group)
+        ids = account(node, POSTGRES)
+        if ids is None:
+            return NO_USER
+        ran = node.answered(["pg_isready"], user=ids[0], group=ids[1])
+        if ran is None:
+            return LATE
         if ran.exit_code not in ANSWERED:
             raise Refusal("command_failed", program="pg_isready", status=ran.exit_code)
         return Verdict(
@@ -634,7 +662,9 @@ class PgQuery(Probe[QueryParams]):
     the local socket of the cluster on PostgreSQL's default port. Nothing
     of what it returns is kept or compared: the probe passes when the
     server ran it, and fails when the server is not reached, refuses the
-    statement or does not end it within five seconds. A statement that
+    statement or does not end it within five seconds, when psql itself
+    does not end in time, and when the node has no user ``postgres``. A
+    statement that
     the server refuses for what the statement itself is, its syntax or a
     write, is an error of the probe and no answer.
 
@@ -648,10 +678,10 @@ class PgQuery(Probe[QueryParams]):
     """
 
     name = "pg_query"
-    version = 1
+    version = 2
     Params = QueryParams
     requires = Requires((ID, PSQL), service="postgresql")
-    reports = frozenset({"status"})
+    reports = frozenset({"status", "timed_out", "no_user"})
 
     def describe(self, params: QueryParams) -> str:
         """One sentence that says what the probe asks with these parameters."""
@@ -662,8 +692,13 @@ class PgQuery(Probe[QueryParams]):
 
     def _measure(self, targets: Targets, params: QueryParams) -> Verdict:
         node = targets.node(params.node)
-        user, group = account(node, POSTGRES)
-        ran = node.run(statement(params.database, params.query), cwd="/", user=user, group=group)
+        ids = account(node, POSTGRES)
+        if ids is None:
+            return NO_USER
+        asked = statement(params.database, params.query)
+        ran = node.answered(asked, user=ids[0], group=ids[1])
+        if ran is None:
+            return LATE
         if ran.exit_code == 1:
             # The server refused the statement, and psql printed the error's code alone.
             refused = _REFUSED.fullmatch(ran.stderr)
@@ -685,26 +720,33 @@ class PingParams(Params):
 class RedisPing(Probe[PingParams]):
     """``redis_ping``: whether Redis on the node answers on the loopback address.
 
-    It is asked on Redis's default port. Only ``PONG`` is an answer: a
-    server that asks for a password or is still loading its data gives
-    the probe an error, neither a pass nor a fail.
+    It is asked on Redis's default port. The probe passes when the answer
+    is ``PONG``. It fails when the answer is any other, as of a server that
+    asks for a password or is still loading its data, and when the server
+    is not reached, closes the connection or does not answer in time.
+    redis-cli that says nothing at all has given no answer of the server's.
     """
 
     name = "redis_ping"
-    version = 1
+    version = 2
     Params = PingParams
     requires = Requires((REDIS_CLI,), service="redis-server")
-    reports = frozenset({"status"})
+    reports = frozenset({"status", "timed_out"})
 
     def describe(self, params: PingParams) -> str:
         """One sentence that says what the probe asks with these parameters."""
         return f"Passes while Redis on the node {params.node} answers a ping."
 
     def _measure(self, targets: Targets, params: PingParams) -> Verdict:
-        ran = targets.node(params.node).run(["redis-cli", "ping"])
+        ran = targets.node(params.node).answered(["redis-cli", "ping"])
+        if ran is None:
+            return LATE
         if ran.exit_code == 0 and ran.stdout == b"PONG\n":
             return Verdict("passed", None, {"status": 0})
-        if ran.exit_code != 0 and ran.said("Could not connect"):
+        # An answer, an error too, is on redis-cli's standard output. On the other it says
+        # that it did not reach the server, or after "Error: " how the connection ended.
+        ended = ran.said("Could not connect") or ran.stderr.startswith(b"Error: ")
+        if ran.exit_code in (0, 1) and (ran.stdout or (ran.exit_code == 1 and ended)):
             return Verdict("failed", None, {"status": ran.exit_code})
         if ran.exit_code != 0:
             raise Refusal("command_failed", program="redis-cli", status=ran.exit_code)

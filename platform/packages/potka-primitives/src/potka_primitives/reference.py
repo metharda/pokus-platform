@@ -254,12 +254,12 @@ def _together(model: type[BaseModel], whose: str) -> list[str]:
 
 
 def _entries(model: type[BaseModel], row: Row, whose: str) -> list[str]:
-    """The lines that say what an entry of a list parameter is, when its entries are models.
+    """The lines that say what an entry of a list parameter is: a text, or one of several models.
 
     Raises:
-        ValueError: Entries that the page cannot show: validated values
-            that are no models, models that no key tells apart, or a
-            model without words or with a validator of its own.
+        ValueError: Entries that the page cannot show: values that are
+            neither, models that no key tells apart, or a model without
+            words or with a validator of its own.
     """
     hint = get_type_hints(model, include_extras=True)[row.name]
     field = model.model_json_schema()["properties"][row.name]
@@ -271,6 +271,9 @@ def _entries(model: type[BaseModel], row: Row, whose: str) -> list[str]:
             raise ValueError(f"{whose}: a list the page cannot show")
         return []
     entry = get_args(base)[0]
+    if items.get("type") == "string":
+        rules = "; ".join([*_rule(items, whose), *_asked(entry, whose)])
+        return ["", f"An entry of `{row.name}` is a string: {rules}."]
     marks = getattr(entry, "__metadata__", ()) if get_origin(entry) is Annotated else ()
     keys = [mark.discriminator for mark in marks if isinstance(mark, FieldInfo)]
     models = _choices(entry.__origin__ if get_origin(entry) is Annotated else entry)
@@ -391,8 +394,11 @@ def documentation() -> str:
         "",
         "A fault primitive refuses a target it cannot be made on before it changes anything"
         " there. A probe changes nothing in a target: it passes, fails, or reports an error"
-        " when it could not measure. A step runs only the programs that its section lists,"
-        " each as a list of arguments and never through a shell.",
+        " when it could not measure. Each program of a probe runs under `timeout`. When a node runs"
+        " no command any more, which `true` is tried for, and the lab works otherwise, a probe"
+        " that needs one there fails whatever it asks, and reports `runs_no_command` alone."
+        " Beside these, a step runs only the programs that its section lists, each as a list of"
+        " arguments and never through a shell.",
         "",
     ]
     for title, steps in (("Fault primitives", library.PRIMITIVES), ("Probes", library.PROBES)):

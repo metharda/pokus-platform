@@ -6,6 +6,7 @@ from typing import Any, get_args
 
 import pytest
 from potka_incus.fake import FakeIncus
+from potka_incus.inside import Ended
 from potka_primitives import library, services, units
 from potka_primitives.base import Requires, Verdict
 from potka_primitives.context import Targets
@@ -14,12 +15,13 @@ from potka_primitives.services import ContainerState, PgQuery, PgReady, RedisPin
 from potka_primitives.units import UnitInState
 from potka_testing.outputs import output
 from potka_testing.target_units import SHOW, Units
-from potka_testing.targets import INSTANCES, inside, run, state
+from potka_testing.targets import INSTANCES, LIMITED, Clock, inside, of_probe, run, state
 from pydantic import ValidationError
 
 MARK = "zqmarked"
 UNIT = f"{MARK}.service"
 STATUS = ("docker", "inspect", "--type=container", "--format={{.State.Status}}", "--")
+VERSION = ("docker", "version")
 READY = ("pg_isready",)
 PING = ("redis-cli", "ping")
 ACCOUNT = (("id", "--user", "--", "postgres"), ("id", "--group", "--", "postgres"))
@@ -44,7 +46,7 @@ def lab() -> tuple[FakeIncus, Targets, Units]:
 
 
 def ran(fake: FakeIncus) -> list[tuple[str, ...]]:
-    return [asked.argv for asked in inside(fake, "db").executions]
+    return [of_probe(asked.argv) for asked in inside(fake, "db").executions]
 
 
 def kept(fake: FakeIncus, argv: tuple[str, ...], name: str) -> None:
@@ -63,11 +65,14 @@ def test_the_library_has_the_five_probes_of_a_node_s_services() -> None:
     assert sorted(library.PROBES) == [
         "container_state",
         "disk_usage_below",
+        "file_unchanged",
         "http_get",
         "http_post",
         "http_redirect_chain",
         "http_roundtrip",
         "inode_usage_below",
+        "integrity",
+        "nginx_config_valid",
         "pg_query",
         "pg_ready",
         "redis_ping",
@@ -79,7 +84,9 @@ def test_the_library_has_the_five_probes_of_a_node_s_services() -> None:
     assert PgReady.requires == Requires((services.ID, services.PG_ISREADY), "postgresql")
     assert PgQuery.requires == Requires((services.ID, services.PSQL), "postgresql")
     assert RedisPing.requires == Requires((services.REDIS_CLI,), "redis-server")
-    assert {step.version for step in library.PROBES.values()} == {1}
+    second = {name for name, step in library.PROBES.items() if step.version == 2}
+    assert second == {"container_state", "pg_query", "pg_ready", "redis_ping"}
+    assert {step.version for step in library.PROBES.values()} == {1, 2}
     # A service's client programs are its own package's; id is the operating system image's.
     packages = {one.name: one.package for one in (services.PG_ISREADY, services.PSQL)}
     assert packages == {"pg_isready": "postgresql", "psql": "postgresql"}
@@ -179,8 +186,15 @@ def test_a_container_s_state_in_another_form_is_an_error() -> None:
         assert clean(probe.run(targets, container("running"))) == Verdict(
             "error", "unexpected_output"
         )
-    inside(fake, "db").on([*STATUS, MARK], 1, b"", b"Cannot connect to the Docker daemon\n")
+    # The daemon answers, so what the container's question failed for is not known.
+    inside(fake, "db").on([*STATUS, MARK], 1, b"", b"Error response from daemon: busy\n")
+    inside(fake, "db").on(list(VERSION), 0, b"Client\nServer\n")
     assert probe.run(targets, container("running")) == Verdict("error", "command_failed")
+    assert ran(fake)[-1] == VERSION
+    # Any other end of the client is not asked about.
+    inside(fake, "db").on([*STATUS, MARK], 125)
+    assert probe.run(targets, container("running")) == Verdict("error", "command_failed")
+    assert ran(fake)[-1] == (*STATUS, MARK)
     inside(fake, "db").on([*STATUS, MARK], 127, b"", b"not found\n")
     assert probe.run(targets, container("running")) == Verdict("error", "tool_missing")
     for name in ("", "-rm", "a b", "{{.Id}}"):
@@ -190,6 +204,39 @@ def test_a_container_s_state_in_another_form_is_an_error() -> None:
         container("stopped")
 
 
+@pytest.mark.parametrize("words", [None, b"", b"words Docker has not had yet\n"])
+def test_a_daemon_that_is_not_reached_while_its_unit_runs_fails_the_probe(
+    words: bytes | None,
+) -> None:
+    clock = Clock()
+    fake, targets = run(clock=clock)
+    within = inside(fake, "db")
+    Units(within).add("docker.service")
+    if words is None:
+        kept(fake, (*STATUS, MARK), "docker-inspect-unreached")
+    else:
+        within.on([*STATUS, MARK], 1, b"", words)
+    probe = ContainerState()
+    within.on(list(VERSION), 1, b"Client\n", b"Cannot connect\n")
+    unreached: dict[str, int | str] = {"daemon_active_state": "active", "unreached": 1}
+    for asked in ("running", "exited", "absent"):
+        assert clean(probe.run(targets, container(asked))) == Verdict("failed", None, unreached)
+    assert ran(fake)[-2:] == [(*STATUS, MARK), VERSION]
+    # How the second question ends says nothing when it is no answer of the client's.
+    for status, reason in ((2, "command_failed"), (137, "command_failed"), (127, "tool_missing")):
+        within.on(list(VERSION), status)
+        assert probe.run(targets, container("running")) == Verdict("error", reason)
+
+    def hangs(_: Any, asked: Any) -> Ended | None:
+        if asked.argv != (*LIMITED, *VERSION):
+            return None
+        clock.now += 10
+        return Ended(124)
+
+    within.answer(hangs)
+    assert probe.run(targets, container("absent")) == Verdict("failed", None, {"timed_out": 1})
+
+
 @pytest.mark.parametrize("daemon", ["inactive", "failed", "deactivating", None])
 def test_a_stopped_daemon_is_not_asked_and_so_not_started(daemon: str | None) -> None:
     fake, targets, table = lab()
@@ -197,11 +244,10 @@ def test_a_stopped_daemon_is_not_asked_and_so_not_started(daemon: str | None) ->
     if daemon is not None:
         table.add("docker.service", active=daemon)
     probe = ContainerState()
-    # No container runs then; of any other state nothing can be said without asking.
+    # No container runs then, and no other state can be shown without asking.
     stopped = {"daemon_active_state": daemon or "inactive"}
-    assert clean(probe.run(targets, container("running"))) == Verdict("failed", None, stopped)
-    for other in ("exited", "absent", "dead"):
-        assert probe.run(targets, container(other)) == Verdict("error", "unit_not_active")
+    for asked in ("running", "exited", "absent", "dead"):
+        assert clean(probe.run(targets, container(asked))) == Verdict("failed", None, stopped)
     assert set(ran(fake)) == {(*SHOW, "docker.service")} and table.asked == []
 
 
@@ -233,7 +279,7 @@ def test_postgresql_is_ready_when_it_accepts_connections() -> None:
     assert probe.run(targets, ready) == Verdict("error", "tool_missing")
     # The server is asked as its own user, never as root, whatever it answers: a role it
     # does not know would have it write the attempt in its log at every poll.
-    calls = [one for one in inside(fake, "db").executions if one.argv == READY]
+    calls = [one for one in inside(fake, "db").executions if of_probe(one.argv) == READY]
     assert len(calls) == 9
     assert {(one.user, one.group, one.cwd) for one in calls} == {(110, 115, "/")}
     for wrong in ({"ready": "yes"}, {"ready": 1}, {"port": 5433}):
@@ -241,20 +287,39 @@ def test_postgresql_is_ready_when_it_accepts_connections() -> None:
             PgReady.parameters({"node": "db", **wrong})
 
 
-def test_without_postgresql_s_user_the_server_is_not_asked_whether_it_is_ready() -> None:
+def test_without_postgresql_s_user_the_server_is_not_asked() -> None:
     fake, targets, _ = lab()
     within = inside(fake, "db")
     kept(fake, READY, "pg-isready-accepting")
-    ready = PgReady.parameters({"node": "db"})
-    within.on(list(ACCOUNT[0]), 1, b"", b"id: 'postgres': no such user\n")
-    assert PgReady().run(targets, ready) == Verdict("error", "command_failed")
-    kept(fake, ACCOUNT[0], "id-number")
-    within.on(list(ACCOUNT[1]), 0, b"postgres\n")
-    assert PgReady().run(targets, ready) == Verdict("error", "unexpected_output")
-    # The user's number alone is not enough: the group's is asked for and must be given.
-    within.on(list(ACCOUNT[1]), 1, b"", b"id: 'postgres': no such user\n")
-    assert PgReady().run(targets, ready) == Verdict("error", "command_failed")
-    assert READY not in ran(fake)
+    within.on(list(PSQL), 0)
+    asked: list[tuple[Any, Any]] = [
+        (PgReady(), PgReady.parameters({"node": "db"})),
+        (PgReady(), PgReady.parameters({"node": "db", "ready": False})),
+        (PgQuery(), query()),
+    ]
+    gone = Verdict("failed", None, {"no_user": 1})
+    for probe, params in asked:
+        # The user is gone: the target's own state, whatever is expected.
+        kept(fake, ACCOUNT[0], "id-no-such-user")
+        assert probe.run(targets, params) == gone
+        # The user's number alone is not enough: the group's is asked for and must be given.
+        kept(fake, ACCOUNT[0], "id-number")
+        kept(fake, ACCOUNT[1], "id-no-such-user")
+        assert probe.run(targets, params) == gone
+        within.on(list(ACCOUNT[1]), 0, b"postgres\n")
+        assert probe.run(targets, params) == Verdict("error", "unexpected_output")
+        # Every other failure of id says nothing of the user.
+        for status, said in (
+            (1, b"id: extra operand\n"),
+            (1, b""),
+            (2, b"id: 'postgres': no such user\n"),
+            (137, b""),
+        ):
+            within.on(list(ACCOUNT[0]), status, b"", said)
+            assert probe.run(targets, params) == Verdict("error", "command_failed")
+        within.on(list(ACCOUNT[0]), 127)
+        assert probe.run(targets, params) == Verdict("error", "tool_missing")
+    assert not {READY, PSQL} & set(ran(fake))
 
 
 def query(text: str = QUERY, database: str = "appdb") -> Any:
@@ -328,11 +393,9 @@ def test_a_statement_that_is_wrong_in_every_target_is_no_answer() -> None:
     assert PgQuery().run(targets, query()) == Verdict("error", "tool_missing")
 
 
-def test_without_postgresql_s_user_no_statement_is_sent() -> None:
+def test_without_the_numbers_of_postgresql_s_user_no_statement_is_sent() -> None:
     fake, targets, _ = lab()
     within = inside(fake, "db")
-    within.on(list(ACCOUNT[0]), 1, b"", b"id: 'postgres': no such user\n")
-    assert PgQuery().run(targets, query()) == Verdict("error", "command_failed")
     for said in (b"", b"110", b"postgres\n", b"110\n33\n", b"-1\n", b"\xff\n"):
         within.on(list(ACCOUNT[0]), 0, said)
         assert PgQuery().run(targets, query()) == Verdict("error", "unexpected_output")
@@ -382,15 +445,107 @@ def test_redis_answers_a_ping_or_does_not() -> None:
     assert probe.run(targets, params) == Verdict("passed", None, {"status": 0})
     kept(fake, PING, "redis-cli-refused")
     assert probe.run(targets, params) == Verdict("failed", None, {"status": 1})
+    # It is reached and serves nobody: whatever it answers but the one word.
+    for name in ("redis-cli-noauth", "redis-cli-loading", "redis-cli-misconf"):
+        kept(fake, PING, name)
+        assert probe.run(targets, params) == Verdict("failed", None, {"status": 0})
+    for status in (0, 1):
+        for said in (b"ERR max number of clients reached\n", b"pong\n", b"PONG\nPONG\n", b"?"):
+            within.on(list(PING), status, said)
+            assert probe.run(targets, params) == Verdict("failed", None, {"status": status})
+    # It took the connection and ended it without an answer.
+    kept(fake, PING, "redis-cli-closed")
+    assert probe.run(targets, params) == Verdict("failed", None, {"status": 1})
     assert set(ran(fake)) == {PING} and state(fake, "db") == held
-    # An answer that is neither says nothing of whether Redis serves.
-    for said in (b"", b"PONG", b"pong\n", b"NOAUTH Authentication required.\n", b"PONG\nPONG\n"):
-        within.on(list(PING), 0, said)
-        assert probe.run(targets, params) == Verdict("error", "unexpected_output")
-    within.on(list(PING), 1, b"", b"Unrecognized option or bad number of args\n")
-    assert probe.run(targets, params) == Verdict("error", "command_failed")
+    # Without a word nothing is known: the output may be lost. And a failure of redis-cli's
+    # own, or its end by something else, is no answer.
+    for ended, reason in (
+        (Ended(0), "unexpected_output"),
+        (Ended(0, b"", b"Error: Server closed the connection\n"), "unexpected_output"),
+        (Ended(1), "command_failed"),
+        (Ended(1, b"", b"Unrecognized option or bad number of args\n"), "command_failed"),
+        (Ended(2, b"?\n"), "command_failed"),
+        (Ended(137, b"PONG\n"), "command_failed"),
+        (Ended(127, b"?\n"), "tool_missing"),
+    ):
+        within.on(list(PING), **vars(ended))
+        assert probe.run(targets, params) == Verdict("error", reason)
     with pytest.raises(ValidationError):
         RedisPing.parameters({"node": "db", "unit": "redis-server.service"})
+
+
+@pytest.mark.parametrize(
+    ("silent", "status", "seconds", "name", "params"),
+    [
+        (silent, status, seconds, name, params)
+        for silent, name, params in (
+            (PING, "redis_ping", {}),
+            (READY, "pg_ready", {}),
+            (READY, "pg_ready", {"ready": False}),
+            (PSQL, "pg_query", {"database": "appdb", "query": QUERY}),
+            ((*STATUS, MARK), "container_state", {"container": MARK, "state": "running"}),
+            ((*STATUS, MARK), "container_state", {"container": MARK, "state": "absent"}),
+        )
+        for status, seconds in ((124, 10), (137, 12))
+    ],
+)
+def test_a_service_that_does_not_answer_in_time_fails_the_probe(
+    silent: tuple[str, ...], status: int, seconds: int, name: str, params: dict[str, Any]
+) -> None:
+    clock = Clock()
+    fake, targets = run(clock=clock)
+    within = inside(fake, "db")
+    Units(within).add("docker.service")
+    accounted(fake)
+
+    def hangs(_: Any, asked: Any) -> Ended | None:
+        if asked.argv != (*LIMITED, *silent):
+            return None
+        clock.now += seconds
+        return Ended(status, b"half an ans")
+
+    within.answer(hangs)
+    probe = library.probe(name)
+    verdict = clean(probe.run(targets, probe.parameters({"node": "db", **params})))
+    assert verdict == Verdict("failed", None, {"timed_out": 1})
+    assert ran(fake)[-1] == silent
+
+
+def test_a_service_s_client_that_something_else_killed_gives_no_answer() -> None:
+    fake, targets, table = lab()
+    table.add("docker.service")
+    accounted(fake)
+    within = inside(fake, "db")
+    probes: list[tuple[Any, Any, tuple[str, ...]]] = [
+        (ContainerState(), container("running"), (*STATUS, MARK)),
+        (PgReady(), PgReady.parameters({"node": "db"}), READY),
+        (PgQuery(), query(), PSQL),
+        (RedisPing(), RedisPing.parameters({"node": "db"}), PING),
+    ]
+    for probe, params, client in probes:
+        within.on(list(client), 137, b"half an ans")
+        assert probe.run(targets, params) == Verdict("error", "command_failed")
+        assert ran(fake)[-1] == client
+
+
+def test_a_question_that_is_not_the_service_s_and_does_not_end_is_no_answer() -> None:
+    clock = Clock()
+    fake, targets = run(clock=clock)
+
+    def hangs(_: Any, asked: Any) -> Ended:
+        clock.now += 10
+        return Ended(124)
+
+    inside(fake, "db").answer(hangs)
+    probes: list[tuple[Any, Any]] = [
+        (UnitInState(), unit("active")),
+        (ContainerState(), container("running")),
+        (PgReady(), PgReady.parameters({"node": "db"})),
+        (PgQuery(), query()),
+    ]
+    for probe, params in probes:
+        assert probe.run(targets, params) == Verdict("error", "timed_out")
+    assert {argv[0] for argv in ran(fake)} == {"systemctl", "id"}
 
 
 def test_a_failure_of_incus_under_a_probe_is_no_verdict() -> None:

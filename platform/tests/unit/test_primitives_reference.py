@@ -68,8 +68,11 @@ def test_the_page_lists_every_fault_primitive_and_then_every_probe_once_by_name(
         # Only what the library itself holds is said of a fault and of a probe.
         "A fault primitive refuses a target it cannot be made on before it changes anything"
         " there. A probe changes nothing in a target: it passes, fails, or reports an error"
-        " when it could not measure. A step runs only the programs that its section lists,"
-        " each as a list of arguments and never through a shell.\n\n"
+        " when it could not measure. Each program of a probe runs under `timeout`. When a node"
+        " runs no command any more, which `true` is tried for, and the lab works otherwise, a"
+        " probe that needs one there fails whatever it asks, and reports `runs_no_command`"
+        " alone. Beside these, a step runs only the programs that its section lists, each as a"
+        " list of arguments and never through a shell.\n\n"
         "## Fault primitives\n\n"
     )
     assert page.endswith("|\n") and "\n\n\n" not in page
@@ -223,7 +226,11 @@ def test_a_list_s_entries_and_what_holds_of_several_parameters_stand_below_the_t
         f"  - `line` ({line}): {equals}\n"
         "\n"
     )
-    assert page.count("\nAn entry of `") == 1
+    # Entries that are text are said in one line, by the same rules as a parameter that is.
+    assert "\nAn entry of `paths` is a string: at most 4096 characters; " in section(
+        page, "integrity"
+    )
+    assert page.count("\nAn entry of `") == 2
     # What a model asks of several parameters is the last paragraph of the step's section.
     for name, said in {
         "net.netem": "One of `delay_ms` and `loss_percent` is given.",
@@ -286,8 +293,8 @@ def test_every_validator_of_every_model_has_its_words_in_the_step_s_section() ->
                 shown = " ".join(part.split()).replace("``", "`").removesuffix(".")
                 assert shown[1:] in said, (name, validator.__name__)
         found.update(asking)
-    # The walk above finds them: twenty-one validators of fields, six of whole models.
-    assert len(found) == 27 and len({one for s in STEPS.values() for one in _whole(s.Params)}) == 6
+    # The walk above finds them: twenty-three validators of fields, six of whole models.
+    assert len(found) == 29 and len({one for s in STEPS.values() for one in _whole(s.Params)}) == 6
 
 
 def test_a_section_says_the_step_s_words_version_programs_service_and_facts() -> None:
@@ -302,13 +309,14 @@ def test_a_section_says_the_step_s_words_version_programs_service_and_facts() ->
         " line for an attempt that it refuses before a session begins: while it starts or"
         " stops, and when the role `postgres`, the database of that name or the rule for local"
         " connections has been taken away. The cluster asked is the one on PostgreSQL's"
-        " default socket and port.\n"
+        " default socket and port. When `pg_isready` does not end in time, or the node has no"
+        " user `postgres`, the probe fails, whatever is expected.\n"
         "\n"
-        "- Version: 1.\n"
+        "- Version: 2.\n"
         "- Runs in the node: `id` (coreutils), `pg_isready` (postgresql).\n"
         "- Acts on the service of the package `postgresql`, which the golden image of its node"
         " must carry.\n"
-        "- Reports: `status`.\n"
+        "- Reports: `no_user`, `status`, `timed_out`.\n"
         "- Says what is expected: `ready`. Every other parameter is part of what is asked.\n"
         "\n"
         "| Parameter | Type | Required | Rule | Description |\n"

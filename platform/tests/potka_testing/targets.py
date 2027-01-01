@@ -10,11 +10,11 @@ can look for the name where only the alias may be.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from potka_incus.fake import FakeIncus
-from potka_incus.inside import Inside
-from potka_primitives.context import Described, Endpoint, Targets
+from potka_incus.inside import Ended, Execution, Inside
+from potka_primitives.context import Check, Described, Endpoint, Targets
 
 from potka_testing.fake_incus import FINGERPRINT, TARGET, client, lab
 
@@ -32,6 +32,7 @@ DESCRIBED: Mapping[str, Described] = {
             "secure": Endpoint("https", 8443, "/health"),
             "raw": Endpoint("tcp", 9000),
         },
+        Check(("nginx", "-t"), 987, 986),
     ),
     "db": Described(
         "2001:db8::12", {"sql": Endpoint("tcp", 5432), "page": Endpoint("http", 80, "/")}
@@ -42,6 +43,8 @@ DIRECTORIES = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/e
 LINKS = {"/sbin": "usr/sbin", "/bin": "usr/bin"}
 # Where the lab's images have the programs the tests install.
 SBIN = frozenset({"tc", "nginx"})
+# What stands before every command of a probe that gives no limit of its own.
+LIMITED = ("timeout", "--kill-after=2s", "10s")
 
 
 @dataclass
@@ -80,6 +83,7 @@ def run(
         incus.create(name, fingerprint=FINGERPRINT, profiles=(TARGET,))
         incus.start(name)
         within = fake.instance(PROJECT, name).inside
+        within.answer(under_timeout)
         for directory in DIRECTORIES:
             within.mkdir(directory)
         for link, target in LINKS.items():
@@ -96,6 +100,23 @@ def run(
         described={alias: described[alias] for alias in nodes if alias in described},
         probe_key=PROBE_KEY,
     )
+
+
+def under_timeout(within: Inside, asked: Execution) -> Ended | None:
+    """End a probe's command as the command under ``timeout`` is scripted to end."""
+    if asked.argv[: len(LIMITED)] != LIMITED:
+        return None
+    try:
+        return within.run(replace(asked, argv=asked.argv[len(LIMITED) :]))
+    finally:
+        # The node was asked once.
+        within.executions.pop()
+
+
+def of_probe(argv: Sequence[str]) -> tuple[str, ...]:
+    """The command under ``timeout`` in ARGV, which a probe ran with its usual limit."""
+    assert tuple(argv[: len(LIMITED)]) == LIMITED, argv
+    return tuple(argv[len(LIMITED) :])
 
 
 def install(within: Inside, program: str) -> None:

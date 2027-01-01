@@ -74,6 +74,8 @@ def no_web(version: int) -> list[tuple[str, str, str]]:
                 ("then_required.0", "start_service"),
             )
         ),
+        (truth, "params", f"collateral.0: integrity: {no_node}"),
+        (truth, "params", f"verification.0: nginx_config_valid: {no_node}"),
         (truth, "params", f"verification.1: unit_state: {no_node}"),
         (truth, "params", f"verification.2: http_get: {no_node}"),
         *(
@@ -83,6 +85,7 @@ def no_web(version: int) -> list[tuple[str, str, str]]:
                 f"{place}: {step}: {no_node}",
             )
             for place, step in (
+                ("confirm.0", "nginx_config_valid"),
                 ("confirm.1", "unit_state"),
                 ("inject.0", "nginx.corrupt_conf"),
                 ("inject.1", "systemd.action"),

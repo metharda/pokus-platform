@@ -9,11 +9,12 @@ Some rules compare the catalog with the golden images table
 (`potka_core.images`): the infrastructure's blueprints, their versions,
 types and packages. Two compare it with the tool registry, of which the
 lint is given a view (`ToolView`): what each tool is, and what is wrong
-with a value for one of its arguments. Three compare it with the library of
+with a value for one of its arguments. Four compare it with the library of
 fault primitives and probes, of which the lint is given a view too
 (`StepView`): what is wrong with a step's parameters, which package the
-step's node must carry, which endpoints a probe asks, and what tells whether
-two probes ask a target the same.
+step's node must carry, which endpoints a probe asks, what tells whether two
+probes ask a target the same, and which files a fault changes and a probe
+compares.
 
 The findings name scenario IDs, labels of ground truths and the tools and
 arguments their actions name, and never an argument's value: they are for
@@ -177,7 +178,8 @@ The rules:
     one ``settle_seconds``, for the same reason.
 ``nginx``
     A node that ``nginx_config_valid`` is asked of has one patchable path
-    of the format ``nginx`` with a validator, which is what the probe runs.
+    of the format ``nginx`` whose validator begins with ``nginx -t``, which
+    is what the probe runs.
     No ``permissions.break`` on that node, whether a scenario or only the
     blueprint's health asks the probe there, sets an owner, a group or a
     mode that lets the group or others write: nginx's test, run as the
@@ -186,6 +188,12 @@ The rules:
     (``unit_state`` of ``nginx.service``, or a probe that expects an answer
     by HTTP), since the probe itself passes with nginx stopped. That nginx
     is what answers at that endpoint is the scenario's to hold.
+``compared``
+    No step of ``setup`` or ``inject`` changes a file that ``integrity`` or
+    ``file_unchanged`` compares on the same node, nor one above or below
+    it, in any instance: a fault's own change would count as the agent's.
+    What a step changes is what the library says of it. That a step and a
+    probe have too many instances together is a finding too.
 
 A whole word is not preceded or followed by a letter, a digit or an
 underscore. A value is given outright when no string of it uses a
@@ -424,6 +432,10 @@ class StepView:
             same for two probes that ask a target the same, whatever they
             expect; None when nothing of the probe reaches the target or
             the parameters do not fit.
+        files: For a fault's parameters in one instance: the files, and the
+            directories with everything below them, it changes. For a
+            probe's: those it compares with what lay there before the agent
+            worked. Nothing when the parameters do not fit.
     """
 
     problem: Callable[[Mapping[str, JsonValue]], tuple[str, ...]]
@@ -432,6 +444,7 @@ class StepView:
         default=lambda _: ()
     )
     asks: Callable[[Mapping[str, JsonValue]], str | None] = field(default=lambda _: None)
+    files: Callable[[Mapping[str, JsonValue]], tuple[str, ...]] = field(default=lambda _: ())
 
 
 @dataclass(frozen=True)
@@ -1414,6 +1427,49 @@ def _settle(catalog: Catalog) -> Iterator[Finding]:
                 )
 
 
+def _touch(one: str, other: str) -> bool:
+    """Whether one of two paths is the other or lies below it."""
+    return one == other or one.startswith(other + "/") or other.startswith(one + "/")
+
+
+def _compared(catalog: Catalog, library: Library, table: GoldenImages) -> Iterator[Finding]:
+    for version in catalog.scenarios:
+        scenario, truth = version.scenario, version.ground_truth
+        probes = [
+            (f"collateral.{at}", probe, view)
+            for at, probe in enumerate(truth.collateral)
+            if (view := library.view(probe)) is not None and probe.probe in COMPARED
+        ]
+        for place, step in _faults(scenario):
+            changing = library.view(step)
+            if changing is None:
+                continue
+            for where, probe, comparing in probes:
+                instances = _instances_of((step, probe), scenario.parameters)
+                if instances is None:
+                    yield Finding(
+                        _truth(version),
+                        "compared",
+                        f"{where}: {probe.probe} and {place} have more than {MAX_COMBINATIONS}"
+                        " combinations of parameter values: they cannot all be checked",
+                    )
+                elif any(
+                    made.get("node") == asked.get("node")
+                    and any(
+                        _touch(file, path)
+                        for file in changing.files(made)
+                        for path in comparing.files(asked)
+                    )
+                    for made, asked in instances
+                ):
+                    yield Finding(
+                        _truth(version),
+                        "compared",
+                        f"{where}: {probe.probe} compares a path that {place}"
+                        f" ({step.primitive}) changes, or one above or below it",
+                    )
+
+
 def _checked_nodes(probes: Iterable[Probe], parameters: Mapping[str, Choice | Range]) -> set[str]:
     """The nodes that `NGINX_CHECK` among PROBES is asked of, in any instance."""
     return {
@@ -1425,11 +1481,13 @@ def _checked_nodes(probes: Iterable[Probe], parameters: Mapping[str, Choice | Ra
 
 
 def _checkable(blueprint: Blueprint, alias: str) -> bool:
-    """Whether the node has one nginx path, with a validator."""
+    """Whether the node has one nginx path, whose validator is nginx's test."""
     node = blueprint.node(alias)
     # A node that is none is the rule params' finding.
     nginx = [entry for entry in node.patchable_paths if entry.format == "nginx"] if node else []
-    return node is None or (len(nginx) == 1 and nginx[0].validator is not None)
+    return node is None or (
+        len(nginx) == 1 and tuple(nginx[0].validator or ())[:2] == ("nginx", "-t")
+    )
 
 
 def _opens(step: Step, parameters: Mapping[str, Choice | Range], nodes: set[str]) -> bool:
@@ -1458,7 +1516,7 @@ def _needs_nginx(probe: Probe, given: Mapping[str, JsonValue], alias: str) -> bo
 
 
 def _nginx(catalog: Catalog) -> Iterator[Finding]:
-    told = "one patchable path of the format nginx with a validator"
+    told = "one patchable path of the format nginx whose validator begins with nginx -t"
     for name, blueprint in catalog.blueprints.items():
         for alias in sorted(_checked_nodes(blueprint.health, {})):
             if not _checkable(blueprint, alias):
@@ -1553,6 +1611,7 @@ LIBRARY_RULES: tuple[Callable[[Catalog, Library, GoldenImages], Iterator[Finding
     _params,
     _endpoints,
     _asked,
+    _compared,
 )
 
 
