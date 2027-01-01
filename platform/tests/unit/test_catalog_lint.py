@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 import yaml
 from potka_core.catalog.lint import (
+    COMPARED,
     LOAD_PRIMITIVES,
     PRIMITIVES,
     PROBES,
@@ -109,6 +110,9 @@ def test_the_fault_primitives_and_the_probes() -> None:
         "dns_resolve",
         "file_unchanged",
         "http_get",
+        "http_post",
+        "http_redirect_chain",
+        "http_roundtrip",
         "inode_usage_below",
         "integrity",
         "load_below",
@@ -163,7 +167,8 @@ def test_the_versions_of_a_scenario_share_its_split(catalog: Path) -> None:
 
 
 def test_a_scenario_names_a_blueprint_of_the_catalog(catalog: Path) -> None:
-    edit_yaml(catalog, f"{TWO}/scenario.yaml", lambda d: d.update(blueprint="fixture-web"))
+    moved = {"blueprint": "fixture-web", "settle_seconds": 5}
+    edit_yaml(catalog, f"{TWO}/scenario.yaml", lambda d: d.update(moved))
     # The blueprint is one of the catalog; what its actions and its steps name there is
     # other rules' to find.
     no_node = "node: is no node of the scenario's blueprint"
@@ -229,8 +234,9 @@ def test_every_step_names_a_known_primitive_or_probe(catalog: Path) -> None:
         d["confirm"].append({"probe": "nginx_config", "params": {}})
 
     def truth(d: Any) -> None:
-        loaded = {"node": "web", "unit": "nginx.service", "state": "active"}
-        d["verification"].append({"probe": "unit_state", "params": loaded})
+        d["verification"].append(
+            {"probe": "disk_usage_below", "params": {"node": "web", "percent": 90}}
+        )
         d["verification"].append({"probe": "units_state", "params": {}})
         d["collateral"].insert(0, {"probe": "file_changed", "params": {}})
 
@@ -273,8 +279,8 @@ def test_every_primitive_and_probe_name_is_accepted(catalog: Path) -> None:
     # Every name is known. What else such a step lacks is other rules' to find: a tool no
     # golden image carries, the primitives that work through a background component,
     # those that need what no golden image has, and those that write a file and name
-    # none. The steps' parameters, which are none, are the rule params' to find: the
-    # library is left out here.
+    # none, and the probes that only collateral may have. The steps' parameters, which
+    # are none, are the rule params' to find: the library is left out here.
     path = f"{CONTROL}/scenario.yaml"
     unsupported = ("app.bad_config", "dns.break_resolver", "dns.wrong_record", "docker.crashloop")
     expected = []
@@ -301,15 +307,18 @@ def test_every_primitive_and_probe_name_is_accepted(catalog: Path) -> None:
         if name in WRITERS:
             nowhere = "it must give its node and its path, each as text"
             expected.append((path, "written", f"setup.{index}: {name}: {nowhere}"))
-    assert len(expected) == 24
+    for index, name in enumerate(sorted(PROBES)):
+        if name in COMPARED:
+            where = f"preconditions.{index}: {name} stands only among the collateral probes"
+            expected.append((path, "phases", where))
+    assert len(expected) == 26
     assert found(catalog, Library({}, {})) == sorted(expected)
 
 
 def test_a_ground_truth_uses_only_its_scenarios_parameters(catalog: Path) -> None:
     def declared(d: Any) -> None:
         d["fault"]["location"] = "/etc/nginx/${section}.conf"
-        d["verification"][0]["params"]["note"] = "${defect} in ${section}, 5 $$"
-        d["collateral"][0]["params"]["paths"].append("/srv/${section}")
+        d["collateral"][0]["params"]["paths"] += ["/srv/${section}", "/srv/$$/${defect}-${section}"]
         for kind in ("acceptable", "then_required", "harmful"):
             d["actions"][kind][0]["args"]["node"] = "${section}"
 
@@ -406,7 +415,7 @@ def test_a_control_scenario_accepts_none_only_has_no_action_and_injects_nothing(
 def test_a_control_scenario_may_prepare_its_target(catalog: Path) -> None:
     def prepared(d: Any) -> None:
         edit = {"edit": "set_key", "key": "workers", "value": "2"}
-        prepared_file = {"node": "web", "path": "/etc/fixture-app/app.conf", "edits": [edit]}
+        prepared_file = {"node": "web", "path": "/srv/fixture-app/index.html", "edits": [edit]}
         d["setup"].append({"primitive": "file.mutate", "params": prepared_file})
         d["preconditions"].append({"probe": "load_below", "params": {"node": "web"}})
 

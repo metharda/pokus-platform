@@ -81,10 +81,18 @@ def test_the_library_has_all_sixteen_faults_and_no_other() -> None:
     assert sorted(library.PROBES) == [
         "container_state",
         "disk_usage_below",
+        "file_unchanged",
+        "http_get",
+        "http_post",
+        "http_redirect_chain",
+        "http_roundtrip",
         "inode_usage_below",
+        "integrity",
+        "nginx_config_valid",
         "pg_query",
         "pg_ready",
         "redis_ping",
+        "tcp_connect",
         "unit_state",
     ]
     assert NetNetem.requires == Requires((services.TC,))

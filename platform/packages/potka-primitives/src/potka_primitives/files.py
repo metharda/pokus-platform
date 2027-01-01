@@ -30,7 +30,9 @@ places that are known, and no proof: that a file elsewhere is read by
 nothing that runs what it says is the scenario's to hold. The places, and
 ``/dev``, ``/proc`` and ``/sys``, are refused for the path as it is
 written and for the place it resolves to (``path_refused``), whatever is
-declared.
+declared. Where the target itself was looked at (`placing.survey`), a
+declared path counts as it resolves too, and so does each of those places,
+with whatever a link inside it leads to.
 
 A path that is a pipe or a device outside ``/dev`` is read like a file,
 and the read ends only with the client's wait.
@@ -159,13 +161,14 @@ def placed(node: Node, path: str) -> str:
             or the place lies in ``/dev``, ``/proc`` or ``/sys``. And what
             `Node.resolved` refuses.
     """
-    if in_command_place(path):
+    if in_command_place(path) or any(below(path, one) for one in node.run_places):
         raise Refusal("path_refused")
     above, name = posixpath.split(path)
     place = posixpath.join(node.resolved(above), name)
     if not any(below(place, declared) for declared in node.writable):
         raise Refusal("path_not_declared")
-    if in_command_place(place) or any(below(place, root) for root in REFUSED_ROOTS):
+    refused = (*REFUSED_ROOTS, *node.run_places)
+    if in_command_place(place) or any(below(place, one) for one in refused):
         raise Refusal("path_refused")
     return place
 

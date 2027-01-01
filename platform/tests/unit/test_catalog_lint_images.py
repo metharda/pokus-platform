@@ -74,7 +74,10 @@ def no_web(version: int) -> list[tuple[str, str, str]]:
                 ("then_required.0", "start_service"),
             )
         ),
+        (truth, "params", f"collateral.0: integrity: {no_node}"),
+        (truth, "params", f"verification.0: nginx_config_valid: {no_node}"),
         (truth, "params", f"verification.1: unit_state: {no_node}"),
+        (truth, "params", f"verification.2: http_get: {no_node}"),
         *(
             (
                 f"scenarios/FIXTURE-001/{version}/scenario.yaml",
@@ -82,6 +85,7 @@ def no_web(version: int) -> list[tuple[str, str, str]]:
                 f"{place}: {step}: {no_node}",
             )
             for place, step in (
+                ("confirm.0", "nginx_config_valid"),
                 ("confirm.1", "unit_state"),
                 ("inject.0", "nginx.corrupt_conf"),
                 ("inject.1", "systemd.action"),
@@ -294,7 +298,8 @@ def test_every_node_of_the_blueprint_has_the_scenario_s_isolation(catalog: Path)
 
 
 def test_a_golden_image_the_table_does_not_list_has_no_type(catalog: Path) -> None:
-    edit_yaml(catalog, ONE, lambda d: d.update(isolation="vm", blueprint="fixture-store"))
+    moved = {"isolation": "vm", "blueprint": "fixture-store", "settle_seconds": 10}
+    edit_yaml(catalog, ONE, lambda d: d.update(moved))
     edit_yaml(catalog, STORE, lambda d: d["nodes"][0]["golden"].update(version=OTHER))
     assert found(catalog) == [
         not_golden(STORE, "the node db", f"it lists pg-primary at the version {GOLDEN}"),
@@ -805,14 +810,14 @@ def test_a_scenario_counts_as_its_newest_version_has_it(catalog: Path) -> None:
     two = "scenarios/FIXTURE-001/2/scenario.yaml"
 
     def moved(d: Any) -> None:
-        d.update(version=2, blueprint="fixture-store")
+        d.update(version=2, blueprint="fixture-store", settle_seconds=10)
         d["inject"][2]["params"] = dict(PARALLEL)
 
     edit_yaml(catalog, two, moved)
     assert found(catalog) == [reaches("proc.cpu_hog", 1, 1), *no_web(2)]
     add(catalog, TWO, "inject", step("proc.cpu_hog", **PARALLEL))
     assert found(catalog) == [reaches("proc.cpu_hog", 1, 1), *no_web(2)]
-    edit_yaml(catalog, two, lambda d: d.update(blueprint="fixture-web"))
+    edit_yaml(catalog, two, lambda d: d.update(blueprint="fixture-web", settle_seconds=5))
     edit_yaml(catalog, two, lambda d: d["inject"][2].update(params=dict(WORKERS)))
     assert found(catalog) == []
 

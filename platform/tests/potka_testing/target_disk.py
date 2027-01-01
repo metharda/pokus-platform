@@ -17,7 +17,7 @@ from __future__ import annotations
 import posixpath
 from dataclasses import dataclass, field
 
-from potka_incus.inside import FULL, Ended, Execution, Inside, Problem
+from potka_incus.inside import Ended, Execution, Inside, Problem
 
 from potka_testing.outputs import output
 
@@ -31,12 +31,15 @@ class Disk:
         inodes: The inodes its root file system has.
         taken: The inodes the image itself uses.
         mounts: Directories that lie on another file system, each with its mount point.
+        full: The end of the names of the kept outputs that say the disk is
+            full: ``enospc``, or ``edquot`` where a quota ends it.
     """
 
     within: Inside
     inodes: int = 524_288
     taken: int = 100_000
     mounts: dict[str, str] = field(default_factory=dict)
+    full: str = "enospc"
 
     def __post_init__(self) -> None:
         """Let this object end the node's disk commands."""
@@ -48,7 +51,6 @@ class Disk:
         return self.taken + len(self.within.nodes)
 
     def _answer(self, within: Inside, asked: Execution) -> Ended | None:
-        full = FULL[within.driver].lower()
         match asked.argv:
             case ("findmnt", "--noheadings", "--output", "TARGET", target) if target.startswith(
                 "--target="
@@ -57,11 +59,9 @@ class Disk:
                 return Ended(0, f"{mount}\n".encode())
             case ("fallocate", length, "--", path) if length.startswith("--length="):
                 error = within.allocate(path, int(length.removeprefix("--length=")))
-                return Ended(0) if error is None else output(f"fallocate-{full}").ended()
+                return Ended(0) if error is None else output(f"fallocate-{self.full}").ended()
             case ("stat", "--file-system", "--format=%c:%d:%T", "--", path):
                 within.realpath(path)
-                if within.filesystem == "btrfs":
-                    return output("stat-fs-btrfs").ended()
                 return Ended(0, f"{self.inodes}:{self.inodes - self.used}:ext2/ext3\n".encode())
             case ("mkdir", "--", path):
                 try:
@@ -74,8 +74,8 @@ class Disk:
                 return Ended(0)
             case ("touch", "--", *names) if asked.cwd is not None:
                 for name in names:
-                    if within.filesystem != "btrfs" and self.used >= self.inodes:
-                        return output(f"touch-{full}").ended()
+                    if self.used >= self.inodes:
+                        return output(f"touch-{self.full}").ended()
                     within.write(posixpath.join(asked.cwd, name), b"")
                 return Ended(0)
         return None

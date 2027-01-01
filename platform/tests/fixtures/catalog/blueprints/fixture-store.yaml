@@ -28,7 +28,7 @@ nodes:
         validator_gid: null
     fault_write_paths: [/var/tmp]
     endpoints:
-      - {name: sql, scheme: tcp, port: 5432, path: null}
+      - {name: sql, scheme: tcp, port: 5432, path: null, keeps_nothing: null}
 health:
   - probe: unit_state
     params: {node: db, unit: postgresql.service, state: active}

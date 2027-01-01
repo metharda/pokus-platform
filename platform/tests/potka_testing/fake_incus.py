@@ -8,6 +8,8 @@ a form Incus does not have fails the test.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import httpx
 from potka_incus.client import Incus
 from potka_incus.fake import URL, FakeIncus
@@ -24,9 +26,9 @@ PROPERTIES = {"os": "debian", "description": "a golden image"}
 COPIED = {f"image.{key}": value for key, value in PROPERTIES.items()}
 
 
-def lab(driver: str = "lvm") -> FakeIncus:
+def lab() -> FakeIncus:
     """A FakeIncus as infra sets a lab up: two projects, the target profile, a golden image."""
-    fake = FakeIncus(("bench", "build"), driver)
+    fake = FakeIncus(("bench", "build"))
     root = {"type": "disk", "path": "/", "pool": "pinka-targets", "size": "8GiB"}
     for project in fake.projects:
         fake.profile(project, "default")
@@ -37,12 +39,21 @@ def lab(driver: str = "lvm") -> FakeIncus:
     return fake
 
 
-def client(fake: FakeIncus, project: str = "bench", *allowed: str) -> Incus:
+def client(
+    fake: FakeIncus,
+    project: str = "bench",
+    *allowed: str,
+    clock: Callable[[], float] | None = None,
+) -> Incus:
     """A client of PROJECT whose every exchange is compared with the extract.
 
-    Its certificate is restricted to PROJECT, or to ALLOWED when given.
+    Its certificate is restricted to PROJECT, or to ALLOWED when given; CLOCK is
+    the client's own without one.
     """
-    return Incus(URL, project, transport=checked(fake.transport(*(allowed or (project,)))))
+    transport = checked(fake.transport(*(allowed or (project,))))
+    if clock is None:
+        return Incus(URL, project, transport=transport)
+    return Incus(URL, project, transport=transport, clock=clock)
 
 
 def connection(fake: FakeIncus, *allowed: str) -> httpx.Client:

@@ -37,13 +37,20 @@ from typing import Any, ClassVar, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from potka_primitives.context import Node, Targets
-from potka_primitives.errors import REASONS, FaultFailed, PrimitiveError, Refusal, SetupRefused
+from potka_primitives.context import NO_COMMAND, Node, Targets
+from potka_primitives.errors import (
+    REASONS,
+    FaultFailed,
+    PrimitiveError,
+    Refusal,
+    SetupRefused,
+    TargetFailure,
+)
 from potka_primitives.values import Alias
 
 # The packages of the operating system image itself, which every golden image is built
 # from and which no table of what a blueprint adds can list.
-BASE_IMAGE: Final = frozenset({"coreutils", "systemd", "util-linux"})
+BASE_IMAGE: Final = frozenset({"coreutils", "findutils", "grep", "systemd", "util-linux"})
 _NAME: Final = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?")
 _PROGRAM: Final = re.compile(r"[a-z][a-z0-9_.+-]*")
 
@@ -75,10 +82,13 @@ class Requires:
             that every golden image carries.
         service: The package of the service it acts on, which the image of
             the node must carry; None when it acts on no service.
+        from_client: Every program it runs on the run's probe client, each
+            of a package that every golden image carries.
     """
 
     programs: tuple[Program, ...] = ()
     service: str | None = None
+    from_client: tuple[Program, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -98,6 +108,22 @@ class Effects:
 
 
 @dataclass(frozen=True)
+class Asked:
+    """An endpoint of its node that a probe asks.
+
+    Attributes:
+        endpoint: The endpoint's name.
+        http: Whether it must be an http or https endpoint.
+        keeps_nothing: Whether it must be one that keeps nothing of what
+            is sent to it.
+    """
+
+    endpoint: str
+    http: bool = False
+    keeps_nothing: bool = False
+
+
+@dataclass(frozen=True)
 class Verdict:
     """What a probe found.
 
@@ -106,11 +132,19 @@ class Verdict:
         reason: Why it could not measure, a word of the library's list;
             None for the other outcomes.
         facts: What it measured.
+        raw: What the commands it ran wrote, for the restricted record; no
+            part of the verdict's text, and two verdicts that differ in
+            nothing else are equal.
     """
 
     outcome: Literal["passed", "failed", "error"]
     reason: str | None = None
     facts: Facts = field(default_factory=dict)
+    raw: bytes = field(default=b"", repr=False, compare=False)
+
+
+# A program that asks a service did not end: the service gives no answer.
+LATE: Final = Verdict("failed", None, {"timed_out": 1})
 
 
 def _under[T](kind: type[PrimitiveError], node: Node, call: Callable[[], T]) -> T:
@@ -176,8 +210,9 @@ class Step[P: Params]:
         Raises:
             TypeError: A class with a name lacks its version or its
                 parameter model, has a name or a program of another form,
-                or would answer one of the base classes' own calls with
-                something else, whoever in its bases defines it.
+                expects what is no parameter, or would answer one of the
+                base classes' own calls with something else, whoever in its
+                bases defines it.
         """
         super().__init_subclass__(**kwargs)
         for base, calls in _SEALED:
@@ -201,9 +236,11 @@ class Step[P: Params]:
         model = cls.__dict__.get("Params")
         if not (isinstance(model, type) and issubclass(model, Params)):
             raise TypeError(f"{cls.__name__}: no parameter model")
-        for program in cls.requires.programs:
+        for program in (*cls.requires.programs, *cls.requires.from_client):
             if _PROGRAM.fullmatch(program.name) is None:
                 raise TypeError(f"{cls.__name__}: a program is a name without a directory")
+        if not getattr(cls, "expects", frozenset()) <= set(model.model_fields):
+            raise TypeError(f"{cls.__name__}: what it expects is no parameter of its own")
 
     @classmethod
     def parameters(cls, given: Mapping[str, JsonValue]) -> P:
@@ -321,7 +358,30 @@ class Probe[P: Params](Step[P]):
     A refusal that a probe lets pass is an ``error``: the probe could not
     measure. Where a refusal means that what the probe asks is not so (the
     file it should find is gone), the probe catches it and says ``failed``.
+    So does the base class where Incus runs no command in the node any more
+    and works otherwise (`Targets.runs_nothing`), whatever the probe asks:
+    the one fact is then ``runs_no_command``.
+
+    Every command of a probe has a time limit, so that no process of it is
+    left in the target.
+
+    Attributes:
+        expects: The parameters that say what is expected of what is
+            measured. Two steps that differ in no other ask a target the
+            same: the same requests and commands reach it.
+        asks_target: Whether anything of the probe reaches the target.
     """
+
+    expects: ClassVar[frozenset[str]] = frozenset()
+    asks_target: ClassVar[bool] = True
+
+    def endpoints(self, params: P) -> tuple[Asked, ...]:
+        """The endpoints of the step's node that the probe asks with these parameters."""
+        return ()
+
+    def compared(self, params: P) -> tuple[str, ...]:
+        """The paths of the step's node that the probe compares with what lay there before."""
+        return ()
 
     def _measure(self, targets: Targets, params: P) -> Verdict:
         """Measure, and say whether what was measured is as the parameters ask."""
@@ -340,11 +400,22 @@ class Probe[P: Params](Step[P]):
             TypeError: The probe gave a verdict that is none: an outcome
                 of another word, or a reason without an error.
         """
+        asked = targets.measured()
+        lost: TargetFailure | None = None
         try:
-            verdict = self._measure(targets, params)
+            verdict = self._measure(asked, params)
         except Refusal as refusal:
-            return Verdict("error", refusal.reason)
+            return Verdict("error", refusal.reason, raw=asked.outputs)
+        except TargetFailure as failure:
+            if failure.reason not in NO_COMMAND or failure.alias != params.node:
+                raise
+            lost = failure
+        if lost is not None:
+            if not asked.runs_nothing(params.node):
+                raise lost
+            return Verdict("failed", None, {"runs_no_command": 1}, asked.outputs)
         measured = verdict.outcome in ("passed", "failed") and verdict.reason is None
         if not measured and not (verdict.outcome == "error" and verdict.reason in REASONS):
             raise TypeError("a verdict that is none")
-        return Verdict(verdict.outcome, verdict.reason, self._facts(verdict.facts))
+        raw = asked.outputs + verdict.raw
+        return Verdict(verdict.outcome, verdict.reason, self._facts(verdict.facts), raw)

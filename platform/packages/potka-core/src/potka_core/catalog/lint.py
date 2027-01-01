@@ -9,10 +9,12 @@ Some rules compare the catalog with the golden images table
 (`potka_core.images`): the infrastructure's blueprints, their versions,
 types and packages. Two compare it with the tool registry, of which the
 lint is given a view (`ToolView`): what each tool is, and what is wrong
-with a value for one of its arguments. One compares it with the library of
+with a value for one of its arguments. Four compare it with the library of
 fault primitives and probes, of which the lint is given a view too
-(`StepView`): what is wrong with a step's parameters, and which package the
-step's node must carry.
+(`StepView`): what is wrong with a step's parameters, which package the
+step's node must carry, which endpoints a probe asks, what tells whether two
+probes ask a target the same, and which files a fault changes and a probe
+compares.
 
 The findings name scenario IDs, labels of ground truths and the tools and
 arguments their actions name, and never an argument's value: they are for
@@ -151,6 +153,47 @@ The rules:
     ``node`` is a node of the scenario's blueprint, and that node's golden
     image carries the package of the service the step acts on, where it
     acts on one. A step whose name the library has not is not checked.
+``endpoints``
+    Every endpoint a probe asks, a health probe among them, is one its node
+    declares, in every instance. A probe that speaks HTTP asks an http or
+    https endpoint, and one that must leave nothing in the application asks
+    one that ``keeps_nothing``. A probe the library has not is not checked.
+``phases``
+    ``integrity`` and ``file_unchanged`` stand only in ``collateral``: what
+    they compare with is read for the collateral probes alone.
+    ``http_roundtrip`` does not stand in ``confirm``: nothing in it can
+    expect a failure.
+``asked``
+    In the newest version of each scenario, which is the one that is run,
+    the probes of ``preconditions``, of ``confirm`` and of ``verification``
+    ask the target nothing that no health probe of the blueprint asks, nor
+    ask it more often, in any instance; that there are too many instances
+    to compare is a finding too. The health probes run beside them
+    in every run, a control's too, so what reaches a target is then the
+    same in every run of a blueprint and tells nothing of its scenario. Two
+    probes ask the same when they differ only in what they expect. A probe
+    the library has not is not checked.
+``settle``
+    The scenarios of a blueprint, each as its newest version has it, have
+    one ``settle_seconds``, for the same reason.
+``nginx``
+    A node that ``nginx_config_valid`` is asked of has one patchable path
+    of the format ``nginx`` whose validator begins with ``nginx -t``, which
+    is what the probe runs.
+    No ``permissions.break`` on that node, whether a scenario or only the
+    blueprint's health asks the probe there, sets an owner, a group or a
+    mode that lets the group or others write: nginx's test, run as the
+    validator's user, could then make files. And where ``verification`` has
+    the probe, it has one that passes only while nginx runs too
+    (``unit_state`` of ``nginx.service``, or a probe that expects an answer
+    by HTTP), since the probe itself passes with nginx stopped. That nginx
+    is what answers at that endpoint is the scenario's to hold.
+``compared``
+    No step of ``setup`` or ``inject`` changes a file that ``integrity`` or
+    ``file_unchanged`` compares on the same node, nor one above or below
+    it, in any instance: a fault's own change would count as the agent's.
+    What a step changes is what the library says of it. That a step and a
+    probe have too many instances together is a finding too.
 
 A whole word is not preceded or followed by a letter, a digit or an
 underscore. A value is given outright when no string of it uses a
@@ -162,8 +205,9 @@ from __future__ import annotations
 import json
 import math
 import re
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from itertools import product
 from pathlib import Path
@@ -243,6 +287,9 @@ PROBES = frozenset(
         "dns_resolve",
         "file_unchanged",
         "http_get",
+        "http_post",
+        "http_redirect_chain",
+        "http_roundtrip",
         "inode_usage_below",
         "integrity",
         "load_below",
@@ -302,6 +349,14 @@ WRITERS = frozenset(
         "pg.fill_disk",
     }
 )
+# The probes whose measure is compared with what the collateral probes had read before.
+COMPARED = frozenset({"integrity", "file_unchanged"})
+# The probes that ask by HTTP.
+HTTP_PROBES = frozenset({"http_get", "http_post", "http_redirect_chain", "http_roundtrip"})
+NGINX_CHECK = "nginx_config_valid"
+NGINX_UNIT = "nginx.service"
+# The bits of a mode that let the group and others write.
+OPENS = 0o022
 # A text that writes a number, as a component may read a setting: white space around it, a
 # sign, digits with or without a point, an exponent.
 _NUMBER = re.compile(r"\s*[-+]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][-+]?[0-9]+)?\s*")
@@ -346,6 +401,21 @@ class ToolView:
 
 
 @dataclass(frozen=True)
+class EndpointView:
+    """What the lint knows of an endpoint that a probe asks.
+
+    Attributes:
+        name: The endpoint's name.
+        http: Whether it must be an http or https endpoint.
+        keeps_nothing: Whether it must be one that keeps nothing.
+    """
+
+    name: str
+    http: bool
+    keeps_nothing: bool
+
+
+@dataclass(frozen=True)
 class StepView:
     """What the lint knows of one fault primitive or probe of the library.
 
@@ -356,10 +426,25 @@ class StepView:
         service: The package of the service the step acts on, which the
             golden image of the step's node must carry; None for a step
             that acts on no service.
+        endpoints: For a probe's parameters in one instance: the endpoints
+            of its node it asks; nothing when the parameters do not fit.
+        asks: For a probe's parameters in one instance: a text that is the
+            same for two probes that ask a target the same, whatever they
+            expect; None when nothing of the probe reaches the target or
+            the parameters do not fit.
+        files: For a fault's parameters in one instance: the files, and the
+            directories with everything below them, it changes. For a
+            probe's: those it compares with what lay there before the agent
+            worked. Nothing when the parameters do not fit.
     """
 
     problem: Callable[[Mapping[str, JsonValue]], tuple[str, ...]]
     service: str | None
+    endpoints: Callable[[Mapping[str, JsonValue]], tuple[EndpointView, ...]] = field(
+        default=lambda _: ()
+    )
+    asks: Callable[[Mapping[str, JsonValue]], str | None] = field(default=lambda _: None)
+    files: Callable[[Mapping[str, JsonValue]], tuple[str, ...]] = field(default=lambda _: ())
 
 
 @dataclass(frozen=True)
@@ -793,13 +878,9 @@ def _load(catalog: Catalog) -> Iterator[Finding]:
 
 
 def _paths(catalog: Catalog) -> Iterator[Finding]:
-    newest: dict[str, Scenario] = {}
-    for version in catalog.scenarios:
-        known = newest.get(version.scenario.id)
-        if known is None or version.scenario.version > known.version:
-            newest[version.scenario.id] = version.scenario
     reached: dict[tuple[str, str], set[tuple[str, str]]] = {}
-    for scenario in newest.values():
+    for version in _newest(catalog):
+        scenario = version.scenario
         if is_control(scenario.id):
             continue
         for _, step in _faults(scenario):
@@ -1175,6 +1256,323 @@ def _params(catalog: Catalog, library: Library, table: GoldenImages) -> Iterator
                 yield Finding(path, "params", f"{place}: {name}: {problem}")
 
 
+def _instances_of(
+    steps: Sequence[Probe | Step], parameters: Mapping[str, Choice | Range]
+) -> Iterator[tuple[dict[str, JsonValue], ...]] | None:
+    """The parameters of STEPS together, in every instance of the scenario.
+
+    None when they have more than `MAX_COMBINATIONS` combinations of
+    parameter values. A step that uses a parameter the scenario does not
+    declare is its model's finding, or the rule templates': there is no
+    instance then.
+    """
+    used = tuple(dict.fromkeys(name for step in steps for name in step.placeholders()))
+    if any(name not in parameters for name in used):
+        return iter(())
+    values = [parameters[name].candidates() for name in used]
+    if math.prod(len(candidates) for candidates in values) > MAX_COMBINATIONS:
+        return None
+    return (
+        tuple(step.render(dict(zip(used, combination, strict=True))) for step in steps)
+        for combination in product(*values)
+    )
+
+
+def _phases(version: ScenarioVersion) -> Iterator[tuple[str, str, tuple[Probe, ...]]]:
+    """Each phase that has probes: the file it is in, its name and its probes."""
+    scenario, truth = version.scenario, version.ground_truth
+    yield _scenario(version), "preconditions", scenario.preconditions
+    yield _scenario(version), "confirm", scenario.confirm
+    yield _truth(version), "verification", truth.verification
+    yield _truth(version), "collateral", truth.collateral
+
+
+def _endpoint_problems(
+    probe: Probe, view: StepView, parameters: Mapping[str, Choice | Range], blueprint: Blueprint
+) -> Iterator[str]:
+    """What is wrong with the endpoints a probe asks, in every instance; each thing once."""
+    problems: dict[str, None] = {}
+    # A step with too many combinations is the rule params' finding.
+    for (given,) in _instances_of((probe,), parameters) or ():
+        node = blueprint.node(str(given.get("node")))
+        # A node that is none is the rule params' finding.
+        for asked in view.endpoints(given) if node is not None else ():
+            found = node.endpoint(asked.name) if node is not None else None
+            if found is None:
+                problems["it asks an endpoint that its node does not declare"] = None
+            elif asked.http and found.scheme == "tcp":
+                problems[f"it speaks HTTP, and the endpoint {found.name} is a tcp one"] = None
+            elif asked.keeps_nothing and not found.keeps_nothing:
+                problems[
+                    f"it must leave nothing in the application, and the endpoint {found.name}"
+                    " does not say that it keeps nothing"
+                ] = None
+    yield from problems
+
+
+def _endpoints(catalog: Catalog, library: Library, table: GoldenImages) -> Iterator[Finding]:
+    placed: list[tuple[str, str, Probe, Mapping[str, Choice | Range], Blueprint | None]] = []
+    for name, described in catalog.blueprints.items():
+        for at, probe in enumerate(described.health):
+            placed.append((f"{BLUEPRINTS}/{name}.yaml", f"health.{at}", probe, {}, described))
+    for version in catalog.scenarios:
+        scenario = version.scenario
+        blueprint = catalog.blueprints.get(scenario.blueprint)
+        for path, phase, probes in _phases(version):
+            for at, probe in enumerate(probes):
+                placed.append((path, f"{phase}.{at}", probe, scenario.parameters, blueprint))
+    for path, place, probe, parameters, blueprint in placed:
+        view = library.view(probe)
+        # A blueprint that is missing is the rule blueprint's finding.
+        if view is None or blueprint is None:
+            continue
+        for problem in _endpoint_problems(probe, view, parameters, blueprint):
+            yield Finding(path, "endpoints", f"{place}: {probe.probe}: {problem}")
+
+
+def _phase(catalog: Catalog) -> Iterator[Finding]:
+    placed: list[tuple[str, str, Probe]] = [
+        (f"{BLUEPRINTS}/{name}.yaml", f"health.{at}", probe)
+        for name, blueprint in catalog.blueprints.items()
+        for at, probe in enumerate(blueprint.health)
+    ]
+    placed += [
+        (path, f"{phase}.{at}", probe)
+        for version in catalog.scenarios
+        for path, phase, probes in _phases(version)
+        for at, probe in enumerate(probes)
+    ]
+    for path, place, probe in placed:
+        phase = place.split(".", 1)[0]
+        if probe.probe in COMPARED and phase != "collateral":
+            yield Finding(
+                path, "phases", f"{place}: {probe.probe} stands only among the collateral probes"
+            )
+        if probe.probe == "http_roundtrip" and phase == "confirm":
+            yield Finding(
+                path,
+                "phases",
+                f"{place}: {probe.probe} cannot expect a failure, so it confirms no fault",
+            )
+
+
+def _asked(catalog: Catalog, library: Library, table: GoldenImages) -> Iterator[Finding]:
+    def asks(probe: Probe, given: Mapping[str, JsonValue]) -> str | None:
+        view = library.view(probe)
+        return None if view is None else view.asks(given)
+
+    for version in _newest(catalog):
+        scenario = version.scenario
+        blueprint = catalog.blueprints.get(scenario.blueprint)
+        if blueprint is None:
+            # The rule blueprint's finding.
+            continue
+        health = Counter(asks(probe, probe.render({})) for probe in blueprint.health)
+        for path, phase, probes in _phases(version):
+            if phase == "collateral":
+                continue
+            instances = _instances_of(probes, scenario.parameters)
+            if instances is None:
+                yield Finding(
+                    path,
+                    "asked",
+                    f"{phase}: its probes have more than {MAX_COMBINATIONS} combinations of"
+                    " parameter values: they cannot all be compared with the health probes",
+                )
+                continue
+            beyond: dict[int, None] = {}
+            for instance in instances:
+                left = health.copy()
+                for at, (probe, given) in enumerate(zip(probes, instance, strict=True)):
+                    asked = asks(probe, given)
+                    # A node that is none is the rule params' finding.
+                    if asked is None or blueprint.node(str(given.get("node"))) is None:
+                        continue
+                    left[asked] -= 1
+                    if left[asked] < 0:
+                        beyond[at] = None
+            for at in sorted(beyond):
+                yield Finding(
+                    path,
+                    "asked",
+                    f"{phase}.{at}: {probes[at].probe} asks the target what no health probe of"
+                    f" the blueprint {blueprint.name} asks, or asks it more often: what reaches"
+                    " a target would tell its scenario",
+                )
+
+
+def _newest(catalog: Catalog) -> list[ScenarioVersion]:
+    """The newest version of each scenario."""
+    newest: dict[str, ScenarioVersion] = {}
+    for version in catalog.scenarios:
+        known = newest.get(version.scenario.id)
+        if known is None or version.scenario.version > known.scenario.version:
+            newest[version.scenario.id] = version
+    return list(newest.values())
+
+
+def _settle(catalog: Catalog) -> Iterator[Finding]:
+    by_blueprint: dict[str, list[ScenarioVersion]] = {}
+    for version in _newest(catalog):
+        by_blueprint.setdefault(version.scenario.blueprint, []).append(version)
+    for name, versions in by_blueprint.items():
+        longest = max(version.scenario.settle_seconds for version in versions)
+        for version in versions:
+            if version.scenario.settle_seconds != longest:
+                yield Finding(
+                    _scenario(version),
+                    "settle",
+                    f"its settle_seconds is {version.scenario.settle_seconds}, and {longest} is"
+                    f" the longest of the blueprint {name}: its scenarios have one",
+                )
+
+
+def _touch(one: str, other: str) -> bool:
+    """Whether one of two paths is the other or lies below it."""
+    return one == other or one.startswith(other + "/") or other.startswith(one + "/")
+
+
+def _compared(catalog: Catalog, library: Library, table: GoldenImages) -> Iterator[Finding]:
+    for version in catalog.scenarios:
+        scenario, truth = version.scenario, version.ground_truth
+        probes = [
+            (f"collateral.{at}", probe, view)
+            for at, probe in enumerate(truth.collateral)
+            if (view := library.view(probe)) is not None and probe.probe in COMPARED
+        ]
+        for place, step in _faults(scenario):
+            changing = library.view(step)
+            if changing is None:
+                continue
+            for where, probe, comparing in probes:
+                instances = _instances_of((step, probe), scenario.parameters)
+                if instances is None:
+                    yield Finding(
+                        _truth(version),
+                        "compared",
+                        f"{where}: {probe.probe} and {place} have more than {MAX_COMBINATIONS}"
+                        " combinations of parameter values: they cannot all be checked",
+                    )
+                elif any(
+                    made.get("node") == asked.get("node")
+                    and any(
+                        _touch(file, path)
+                        for file in changing.files(made)
+                        for path in comparing.files(asked)
+                    )
+                    for made, asked in instances
+                ):
+                    yield Finding(
+                        _truth(version),
+                        "compared",
+                        f"{where}: {probe.probe} compares a path that {place}"
+                        f" ({step.primitive}) changes, or one above or below it",
+                    )
+
+
+def _checked_nodes(probes: Iterable[Probe], parameters: Mapping[str, Choice | Range]) -> set[str]:
+    """The nodes that `NGINX_CHECK` among PROBES is asked of, in any instance."""
+    return {
+        str(given.get("node"))
+        for probe in probes
+        if probe.probe == NGINX_CHECK
+        for (given,) in _instances_of((probe,), parameters) or ()
+    }
+
+
+def _checkable(blueprint: Blueprint, alias: str) -> bool:
+    """Whether the node has one nginx path, whose validator is nginx's test."""
+    node = blueprint.node(alias)
+    # A node that is none is the rule params' finding.
+    nginx = [entry for entry in node.patchable_paths if entry.format == "nginx"] if node else []
+    return node is None or (
+        len(nginx) == 1 and tuple(nginx[0].validator or ())[:2] == ("nginx", "-t")
+    )
+
+
+def _opens(step: Step, parameters: Mapping[str, Choice | Range], nodes: set[str]) -> bool:
+    """Whether `permissions.break` lets someone else write on one of NODES, in any instance."""
+    # A step with too many combinations is the rule params' finding.
+    for (given,) in _instances_of((step,), parameters) or ():
+        mode = given.get("mode")
+        try:
+            wide = mode is not None and int(str(mode), 8) & OPENS != 0
+        except ValueError:
+            # A mode that is none is the rule params' finding.
+            wide = False
+        owned = given.get("uid") is not None or given.get("gid") is not None
+        if str(given.get("node")) in nodes and (wide or owned):
+            return True
+    return False
+
+
+def _needs_nginx(probe: Probe, given: Mapping[str, JsonValue], alias: str) -> bool:
+    """Whether PROBE passes on the node ALIAS only while nginx runs there."""
+    if given.get("node") != alias:
+        return False
+    if probe.probe == "unit_state":
+        return given.get("unit") == NGINX_UNIT and given.get("state") == "active"
+    return probe.probe in HTTP_PROBES and given.get("error") is None
+
+
+def _nginx(catalog: Catalog) -> Iterator[Finding]:
+    told = "one patchable path of the format nginx whose validator begins with nginx -t"
+    for name, blueprint in catalog.blueprints.items():
+        for alias in sorted(_checked_nodes(blueprint.health, {})):
+            if not _checkable(blueprint, alias):
+                yield Finding(
+                    f"{BLUEPRINTS}/{name}.yaml",
+                    "nginx",
+                    f"health: {NGINX_CHECK} needs {told} on the node {alias}",
+                )
+    for version in catalog.scenarios:
+        scenario = version.scenario
+        described = catalog.blueprints.get(scenario.blueprint)
+        if described is None:
+            # The rule blueprint's finding.
+            continue
+        checked = _checked_nodes(described.health, {})
+        for path, phase, probes in _phases(version):
+            nodes = _checked_nodes(probes, scenario.parameters)
+            checked |= nodes
+            for alias in sorted(nodes):
+                if not _checkable(described, alias):
+                    yield Finding(
+                        path, "nginx", f"{phase}: {NGINX_CHECK} needs {told} on the node {alias}"
+                    )
+            if phase != "verification" or not nodes:
+                continue
+            # Probes with too many combinations are the rule asked's finding.
+            if any(
+                not any(
+                    _needs_nginx(probe, given, str(own.get("node")))
+                    for probe, given in zip(probes, instance, strict=True)
+                )
+                for instance in _instances_of(probes, scenario.parameters) or ()
+                for check, own in zip(probes, instance, strict=True)
+                if check.probe == NGINX_CHECK
+            ):
+                yield Finding(
+                    path,
+                    "nginx",
+                    f"{phase}: {NGINX_CHECK} passes with nginx stopped, and no probe beside it"
+                    " passes only while nginx runs",
+                )
+        for place, step in _faults(scenario):
+            if (
+                checked
+                and step.primitive == "permissions.break"
+                and _opens(step, scenario.parameters, checked)
+            ):
+                yield Finding(
+                    _scenario(version),
+                    "nginx",
+                    f"{place}: {step.primitive} sets an owner, a group or a mode that lets the"
+                    f" group or others write, on a node that {NGINX_CHECK} is asked of: nginx's"
+                    " test could make files there",
+                )
+
+
 RULES: tuple[Callable[[Catalog], Iterator[Finding]], ...] = (
     _split,
     _blueprint,
@@ -1191,6 +1589,9 @@ RULES: tuple[Callable[[Catalog], Iterator[Finding]], ...] = (
     _written,
     _ticket,
     _leakage,
+    _phase,
+    _settle,
+    _nginx,
 )
 # The rules that compare the catalog with the golden images table.
 TABLE_RULES: tuple[Callable[[Catalog, GoldenImages], Iterator[Finding]], ...] = (
@@ -1208,6 +1609,9 @@ REGISTRY_RULES: tuple[Callable[[Catalog, Mapping[str, ToolView]], Iterator[Findi
 # The rules that compare the catalog with the library of fault primitives and probes.
 LIBRARY_RULES: tuple[Callable[[Catalog, Library, GoldenImages], Iterator[Finding]], ...] = (
     _params,
+    _endpoints,
+    _asked,
+    _compared,
 )
 
 

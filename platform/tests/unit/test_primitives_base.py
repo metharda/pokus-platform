@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
 from potka_core.catalog import lint
+from potka_incus import client as incus
 from potka_primitives import base, library, values
 from potka_primitives.base import (
     BASE_IMAGE,
@@ -28,7 +30,7 @@ from potka_primitives.errors import (
     UnknownName,
     UnknownNode,
 )
-from potka_testing.targets import INSTANCES, inside, run, state
+from potka_testing.targets import INSTANCES, LIMITED, PROBE_CLIENT, inside, run, state
 from pydantic import ValidationError
 
 MARK = "zq-marked-value"
@@ -394,6 +396,167 @@ def test_a_probe_passes_fails_or_could_not_measure() -> None:
     assert state(fake, "web") == before
 
 
+class Asking(Probe[NoteParams]):
+    """A probe for these tests that runs two commands in its node."""
+
+    name = "sample_asking"
+    version = 1
+    Params = NoteParams
+    reports = frozenset({"status"})
+
+    def describe(self, params: NoteParams) -> str:
+        return "Runs two commands."
+
+    def _measure(self, targets: Targets, params: NoteParams) -> Verdict:
+        node = targets.node(params.node)
+        ran = [node.run(["stat", "--", "/"]), node.run(["realpath", "--", "/"], limit=3)]
+        return Verdict("passed", None, {"status": ran[-1].exit_code}, b"own")
+
+
+def test_what_a_probe_s_commands_write_is_kept_beside_its_verdict() -> None:
+    fake, targets = run(programs=("stat", "realpath"))
+    web = targets.node("web")
+    within = inside(fake, "web")
+    within.on([*LIMITED, "stat", "--", "/"], 0, b"out\n", b"err\n")
+    within.on(["timeout", "--kill-after=2s", "3s", "realpath", "--", "/"], 1, b"", b"no\n")
+    probe, params = Asking(), given()
+    kept = b"stat: status 0\nout\nerr\n\nrealpath: status 1\nno\n"
+    for _ in range(2):
+        verdict = probe.run(targets, params)
+        assert verdict.raw == kept + b"own"
+        # It is no part of what the verdict says, and none of its text.
+        assert verdict == Verdict("passed", None, {"status": 1}) and "err" not in repr(verdict)
+    # Kept too when the probe could not measure: what it ran until then, and what refused it.
+    within.on(["timeout", "--kill-after=2s", "3s", "realpath", "--", "/"], 127, b"", b"gone\n")
+    verdict = probe.run(targets, params)
+    assert verdict == Verdict("error", "tool_missing")
+    assert verdict.raw == b"stat: status 0\nout\nerr\n\nrealpath: status 127\ngone\n"
+    # A fault's own node keeps nothing and sets no limit.
+    assert targets.outputs == b"" and targets.node("web") is web
+    within.on(["stat", "--", "/"], 0)
+    web.run(["stat", "--", "/"])
+    assert within.executions[-1].argv == ("stat", "--", "/")
+
+
+NOTHING_RUNS = ("operation_failed", "operation_timeout")
+
+
+def failing(
+    monkeypatch: pytest.MonkeyPatch, reasons: dict[str, list[str | int | None]], code: int = 103
+) -> list[tuple[str, str]]:
+    """Let each instance's next commands fail as REASONS says, None being a command that ran.
+
+    A number is the status of one that ran and took as long as its limit and its end may.
+
+    The list that is returned gets each command's instance and program.
+    """
+    asked: list[tuple[str, str]] = []
+    errors = {
+        "operation_failed": incus.OperationFailed("x", {}),
+        "operation_timeout": incus.OperationTimeout("x", {}),
+        "unreachable": incus.Unreachable("x"),
+        "output_lost": incus.OutputLost("x", None, 0),
+        "not_found": incus.NotFound("x"),
+        "incus_error": incus.IncusError("x"),
+    }
+
+    def exec_capped(self: Any, name: str, argv: list[str], **_: Any) -> Any:
+        asked.append((name, argv[3]))
+        reason = reasons[name].pop(0)
+        if isinstance(reason, str):
+            raise errors[reason]
+        nothing = incus.Output(b"", 0)
+        return incus.Capped(reason or 0, nothing, nothing, 0.1 if reason is None else 12)
+
+    monkeypatch.setattr(incus.Incus, "exec_capped", exec_capped)
+    monkeypatch.setattr(incus.Incus, "state", lambda *_: SimpleNamespace(status_code=code))
+    return asked
+
+
+@pytest.mark.parametrize("reason", NOTHING_RUNS)
+def test_a_node_that_runs_no_command_while_the_lab_works_fails_the_probe(
+    reason: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, targets = run(programs=("stat",), asked_from=())
+    web = INSTANCES["web"]
+    asked = failing(monkeypatch, {web: [reason, *NOTHING_RUNS], PROBE_CLIENT: [None]})
+    verdict = Asking().run(targets, given())
+    assert verdict == Verdict("failed", None, {"runs_no_command": 1})
+    # The last look at the node comes after a command ran elsewhere: Incus works by then.
+    assert asked == [(web, "stat"), (web, "true"), (PROBE_CLIENT, "true"), (web, "true")]
+
+
+@pytest.mark.parametrize(
+    ("node", "client", "code", "commands"),
+    [
+        # The first command's failure was its own, or passed: a later one runs.
+        ([None], [], 103, 2),
+        # Incus as a whole failed for a moment, and ran a command again after it.
+        (["operation_failed", None], [None], 103, 4),
+        # However ``true`` ends in the node, it ran: at its limit, or not there.
+        ([124], [], 103, 2),
+        ([137], [], 103, 2),
+        ([127], [], 103, 2),
+        (["operation_timeout", 124], [None], 103, 4),
+        # The instance does not run: stopped, frozen, in error.
+        (["operation_failed"] * 2, [None], 102, 2),
+        (["operation_failed"] * 2, [None], 110, 2),
+        (["operation_failed"] * 2, [None], 112, 2),
+        # Nothing runs well anywhere: it is Incus, or the whole host.
+        (["operation_failed"] * 2, ["operation_failed"], 103, 3),
+        (["operation_failed"] * 2, ["operation_timeout"], 103, 3),
+        (["operation_failed"] * 2, [124], 103, 3),
+        (["operation_failed"] * 2, [125], 103, 3),
+        (["operation_failed"] * 2, [127], 103, 3),
+    ],
+)
+def test_a_command_s_failure_that_may_be_another_s_is_no_verdict(
+    node: list[str | int | None],
+    client: list[str | int | None],
+    code: int,
+    commands: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, targets = run(programs=("stat",), asked_from=())
+    reasons: dict[str, list[str | int | None]] = {
+        INSTANCES["web"]: ["operation_failed", *node],
+        PROBE_CLIENT: [*client],
+    }
+    asked = failing(monkeypatch, reasons, code)
+    with pytest.raises(TargetFailure) as failed:
+        Asking().run(targets, given())
+    assert (str(failed.value), failed.value.alias) == ("operation_failed", "web")
+    assert failed.value.__context__ is None and len(asked) == commands
+
+
+def test_only_a_failure_that_the_node_can_cause_is_looked_into(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, targets = run(programs=("stat",), asked_from=())
+    web = INSTANCES["web"]
+    for reason in ("unreachable", "output_lost", "not_found", "incus_error"):
+        asked = failing(monkeypatch, {web: [reason, *NOTHING_RUNS], PROBE_CLIENT: [None]})
+        with pytest.raises(TargetFailure, match=reason):
+            Asking().run(targets, given())
+        assert asked == [(web, "stat")]
+    # Incus is lost while it is looked into: that is what is said.
+    failing(monkeypatch, {web: ["operation_failed", "unreachable"], PROBE_CLIENT: []})
+    with pytest.raises(TargetFailure, match="unreachable"):
+        Asking().run(targets, given())
+    # A run without a probe client cannot tell, and says what happened.
+    _, targets = run(programs=("stat",))
+    failing(monkeypatch, {web: ["operation_failed"]})
+    with pytest.raises(TargetFailure, match="operation_failed"):
+        Asking().run(targets, given())
+    # The failure of another node, or of the probe client, is not this node's.
+    _, targets = run(programs=("stat",), asked_from=())
+    asked = failing(monkeypatch, {web: ["operation_failed"] * 2, PROBE_CLIENT: [None]})
+    Level.verdict[:] = [TargetFailure("operation_failed", alias="probe-client")]
+    with pytest.raises(TargetFailure) as failed:
+        Level().run(targets, given())
+    assert (failed.value.alias, asked) == ("probe-client", [])
+
+
 @pytest.mark.parametrize(
     "verdict",
     [
@@ -450,13 +613,23 @@ def test_the_library_has_only_names_the_lint_knows_and_none_that_is_not_built() 
         assert library.primitive(name) if name in library.PRIMITIVES else library.probe(name)
 
 
+def test_what_a_probe_expects_is_a_parameter_of_its_own() -> None:
+    with pytest.raises(TypeError, match="no parameter of its own"):
+
+        class Misspelt(Probe[Params]):
+            name = "misspelt"
+            version = 1
+            Params = Params
+            expects = frozenset({"nodes"})
+
+
 def test_every_program_is_the_service_s_own_or_in_every_golden_image() -> None:
     from potka_core.images import load_table
 
     table = load_table()
-    assert BASE_IMAGE == {"coreutils", "util-linux", "systemd"}
+    assert BASE_IMAGE == {"coreutils", "findutils", "grep", "util-linux", "systemd"}
     # The table lists what a blueprint adds to its operating system image: it has none
-    # of the three, which is why the library names them.
+    # of the five, which is why the library names them.
     assert not any(table.everywhere(package) for package in BASE_IMAGE)
     steps: list[type[Step[Any]]] = [Note, *library.PRIMITIVES.values(), *library.PROBES.values()]
     for step in steps:
@@ -466,4 +639,4 @@ def test_every_program_is_the_service_s_own_or_in_every_golden_image() -> None:
                 or program.package in BASE_IMAGE
                 or table.everywhere(program.package)
             ), (step.name, program.name)
-    assert base.Requires() == Requires((), None)
+    assert base.Requires() == Requires((), None, ())

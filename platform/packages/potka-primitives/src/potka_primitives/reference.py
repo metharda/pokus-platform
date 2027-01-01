@@ -28,7 +28,7 @@ from pydantic import AfterValidator, BaseModel
 from pydantic.fields import FieldInfo
 
 from potka_primitives import library
-from potka_primitives.base import Step
+from potka_primitives.base import Probe, Step
 
 FRONT_MATTER: Final = (
     "---",
@@ -57,6 +57,7 @@ _KNOWN: Final = frozenset(
         "maxLength",
         "maximum",
         "minItems",
+        "minLength",
         "minimum",
         "pattern",
         "title",
@@ -189,7 +190,9 @@ def _rule(schema: Mapping[str, Any], whose: str) -> list[str]:
         said.append(f"from {schema.get('minimum', 'any')} to {schema.get('maximum', 'any')}")
     if "pattern" in schema:
         said.append(f"matches {_code(schema['pattern'])}")
-    if "maxLength" in schema:
+    if "minLength" in schema:
+        said.append(f"{schema['minLength']} to {schema.get('maxLength', 'any')} characters")
+    elif "maxLength" in schema:
         said.append(f"at most {schema['maxLength']} characters")
     if "minItems" in schema or "maxItems" in schema:
         said.append(f"{schema.get('minItems', 0)} to {schema.get('maxItems', 'any')} entries")
@@ -251,12 +254,12 @@ def _together(model: type[BaseModel], whose: str) -> list[str]:
 
 
 def _entries(model: type[BaseModel], row: Row, whose: str) -> list[str]:
-    """The lines that say what an entry of a list parameter is, when its entries are models.
+    """The lines that say what an entry of a list parameter is: a text, or one of several models.
 
     Raises:
-        ValueError: Entries that the page cannot show: validated values
-            that are no models, models that no key tells apart, or a
-            model without words or with a validator of its own.
+        ValueError: Entries that the page cannot show: values that are
+            neither, models that no key tells apart, or a model without
+            words or with a validator of its own.
     """
     hint = get_type_hints(model, include_extras=True)[row.name]
     field = model.model_json_schema()["properties"][row.name]
@@ -268,6 +271,9 @@ def _entries(model: type[BaseModel], row: Row, whose: str) -> list[str]:
             raise ValueError(f"{whose}: a list the page cannot show")
         return []
     entry = get_args(base)[0]
+    if items.get("type") == "string":
+        rules = "; ".join([*_rule(items, whose), *_asked(entry, whose)])
+        return ["", f"An entry of `{row.name}` is a string: {rules}."]
     marks = getattr(entry, "__metadata__", ()) if get_origin(entry) is Annotated else ()
     keys = [mark.discriminator for mark in marks if isinstance(mark, FieldInfo)]
     models = _choices(entry.__origin__ if get_origin(entry) is Annotated else entry)
@@ -334,6 +340,9 @@ def entry(step: type[Step[Any]]) -> list[str]:
     lines.append(
         f"- Runs in the node: {programs}." if programs else "- Runs no program in the node."
     )
+    asking = ", ".join(f"`{one.name}` ({one.package})" for one in step.requires.from_client)
+    if asking:
+        lines.append(f"- Runs on the run's probe client: {asking}.")
     if step.requires.service is not None:
         lines.append(
             f"- Acts on the service of the package `{step.requires.service}`, which the golden"
@@ -341,6 +350,16 @@ def entry(step: type[Step[Any]]) -> list[str]:
         )
     if step.reports:
         lines.append("- Reports: " + ", ".join(_code(name) for name in sorted(step.reports)) + ".")
+    if issubclass(step, Probe) and step.expects:
+        lines.append(
+            "- Says what is expected: "
+            + ", ".join(_code(name) for name in sorted(step.expects))
+            + (
+                ". Every other parameter is part of what is asked."
+                if step.asks_target
+                else ". Nothing of the probe reaches the node."
+            )
+        )
     return [*lines, "", *_parameters(step)]
 
 
@@ -375,8 +394,11 @@ def documentation() -> str:
         "",
         "A fault primitive refuses a target it cannot be made on before it changes anything"
         " there. A probe changes nothing in a target: it passes, fails, or reports an error"
-        " when it could not measure. A step runs only the programs that its section lists,"
-        " each as a list of arguments and never through a shell.",
+        " when it could not measure. Each program of a probe runs under `timeout`. When a node runs"
+        " no command any more, which `true` is tried for, and the lab works otherwise, a probe"
+        " that needs one there fails whatever it asks, and reports `runs_no_command` alone."
+        " Beside these, a step runs only the programs that its section lists, each as a list of"
+        " arguments and never through a shell.",
         "",
     ]
     for title, steps in (("Fault primitives", library.PRIMITIVES), ("Probes", library.PROBES)):

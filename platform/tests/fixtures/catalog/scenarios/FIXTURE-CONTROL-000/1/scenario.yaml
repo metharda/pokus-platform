@@ -19,7 +19,7 @@ confirm:
   - probe: http_get
     params: {node: web, endpoint: site, status: 200}
 confirm_timeout_seconds: 30
-settle_seconds: 0
+settle_seconds: 5
 ticket: |
   Somebody mentioned that the ${section} pages felt slow this morning. Please
   check whether anything is wrong with the site.

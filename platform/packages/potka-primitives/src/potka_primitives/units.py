@@ -61,6 +61,7 @@ ENABLED: Final = frozenset({"enabled", "enabled-runtime"})
 MASKED: Final = frozenset({"masked", "masked-runtime"})
 _LINE: Final = re.compile(r"([A-Za-z]+)=([a-z-]*)")
 DROP_INS: Final = "/etc/systemd/system"
+SCRIPT_LINKS: Final = tuple(f"/etc/rc{level}.d" for level in "0123456S")
 _COMMAND: Final = re.compile(r"/[A-Za-z0-9/._=:@,+-]*( [A-Za-z0-9/._=:@,+-]+)*")
 
 
@@ -150,11 +151,13 @@ class SystemdAction(Primitive[ActionParams]):
         return f"Asks systemd on the node {params.node} to {params.action} {params.unit}."
 
     def side_effects(self, params: ActionParams) -> Effects:
-        """The unit it acts on, and what systemd keeps of a mask or of a unit no longer enabled."""
+        """The unit it acts on, and what systemd changes for a mask or a unit no longer enabled."""
         if params.action == "mask":
             return Effects(files=(f"{DROP_INS}/{params.unit}",), units=(params.unit,))
         if params.action == "disable":
-            return Effects(units=(params.unit,), other=("the links that enable the unit",))
+            # The links that enable a unit lie there, in directories named after other units,
+            # and those of a unit that also has a script of its name in /etc/init.d in the rest.
+            return Effects(files=(DROP_INS, *SCRIPT_LINKS), units=(params.unit,))
         return Effects(units=(params.unit,))
 
     def _ready(self, node: Node, params: ActionParams) -> None:
@@ -306,6 +309,7 @@ class UnitInState(Probe[StateParams]):
     Params = StateParams
     requires = Requires((SYSTEMCTL,))
     reports = frozenset({"load_state", "active_state"})
+    expects = frozenset({"state"})
     words = frozenset({*LOAD_STATES, *ACTIVE_STATES})
 
     def describe(self, params: StateParams) -> str:

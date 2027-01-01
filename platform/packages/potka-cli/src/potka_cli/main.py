@@ -31,10 +31,10 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from potka_core.catalog.lint import Library, StepView, ToolView, lint
+from potka_core.catalog.lint import EndpointView, Library, StepView, ToolView, lint
 from potka_core.images import TABLE, load_table
 from potka_primitives import library as steps
-from potka_primitives.base import Step
+from potka_primitives.base import Primitive, Probe, Step
 from potka_tools.registry import FORBIDDEN, REGISTRY, Registry, RegistryError, Tool, load_registry
 from potka_tools.template import standalone
 from potka_tools.values import below, normalize
@@ -127,7 +127,50 @@ def _step_view(step: type[Step[Any]]) -> StepView:
             return tuple(sorted({_unfit(error) for error in errors}))
         return ()
 
-    return StepView(problem=problem, service=step.requires.service)
+    def fitting(params: Mapping[str, JsonValue]) -> tuple[Probe[Any], Any] | None:
+        """The probe and the model of its parameters, when STEP is one and they fit."""
+        if not issubclass(step, Probe):
+            return None
+        try:
+            return step(), step.parameters(params)
+        except ValidationError:
+            return None
+
+    def endpoints(params: Mapping[str, JsonValue]) -> tuple[EndpointView, ...]:
+        fits = fitting(params)
+        if fits is None:
+            return ()
+        probe, model = fits
+        return tuple(
+            EndpointView(one.endpoint, one.http, one.keeps_nothing)
+            for one in probe.endpoints(model)
+        )
+
+    def asks(params: Mapping[str, JsonValue]) -> str | None:
+        fits = fitting(params)
+        if fits is None or not fits[0].asks_target:
+            return None
+        probe, model = fits
+        asked = model.model_dump(mode="json", exclude=set(probe.expects))
+        return json.dumps([probe.name, asked], sort_keys=True)
+
+    def files(params: Mapping[str, JsonValue]) -> tuple[str, ...]:
+        try:
+            model = step.parameters(params)
+        except ValidationError:
+            return ()
+        made = step()
+        if isinstance(made, Primitive):
+            return made.side_effects(model).files
+        return made.compared(model) if isinstance(made, Probe) else ()
+
+    return StepView(
+        problem=problem,
+        service=step.requires.service,
+        endpoints=endpoints,
+        asks=asks,
+        files=files,
+    )
 
 
 def step_views(primitives: Iterable[type[Step[Any]]], probes: Iterable[type[Step[Any]]]) -> Library:

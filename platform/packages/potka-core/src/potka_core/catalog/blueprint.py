@@ -178,11 +178,19 @@ class Endpoint(Model):
     """Its TCP port."""
     path: Annotated[str, Field(pattern=r"^/[!-~]*$")] | None
     """The path of an http or https endpoint; null for tcp."""
+    keeps_nothing: bool | None
+    """Whether what is sent to an http or https endpoint leaves nothing in the application;
+    null for tcp."""
 
     @model_validator(mode="after")
     def _path_of_http(self) -> Endpoint:
         if (self.path is None) != (self.scheme == "tcp"):
             raise ValueError("an http or https endpoint has a path, and a tcp endpoint has none")
+        if (self.keeps_nothing is None) != (self.scheme == "tcp"):
+            raise ValueError(
+                "an http or https endpoint says whether it keeps nothing, and a tcp endpoint"
+                " does not"
+            )
         return self
 
 
@@ -235,6 +243,17 @@ class Node(Model):
             if not within(component.settings_file, patchable):
                 raise ValueError(f"the settings file of {component.name} is not patchable")
         return self
+
+    def endpoint(self, name: str) -> Endpoint | None:
+        """The endpoint NAME, or None.
+
+        Args:
+            name: The endpoint's name.
+
+        Returns:
+            The endpoint, or None when the node has none of that name.
+        """
+        return next((e for e in self.endpoints if e.name == name), None)
 
     def component(self, name: str) -> Component | None:
         """The background component NAME, or None.

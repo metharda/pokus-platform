@@ -68,11 +68,13 @@ SHOWN = {
     ("loaded", "active", "static"): "systemctl-show-static",
 }
 # The same for a file system, by the type ``stat`` names at the end of its answer.
-COUNTED = {b":ext2/ext3\n": "stat-fs-ext4", b":btrfs\n": "stat-fs-btrfs"}
+COUNTED = {b":ext2/ext3\n": "stat-fs-ext4"}
 # The programs of the operating system image's own packages that the library runs:
 # no table of what a blueprint installs can say that they are there.
 OF_THE_IMAGE = {
-    "coreutils": ("chmod", "chown", "mkdir", "stat", "touch"),
+    "coreutils": ("chmod", "chown", "id", "mkdir", "realpath", "stat", "timeout", "touch", "true"),
+    "findutils": ("find",),
+    "grep": ("grep",),
     "systemd": ("systemctl",),
     "util-linux": ("fallocate", "findmnt"),
 }
@@ -209,7 +211,9 @@ def test_the_services_client_programs_print_what_the_probes_read(node: Node) -> 
     asked = []
     if node.has("pg_isready"):
         # As the probes ask: as PostgreSQL's own user, whom the server knows.
-        user, group = services.account(node, services.POSTGRES)
+        ids = services.account(node, services.POSTGRES)
+        assert ids is not None
+        user, group = ids
         for which, name in (("--user", "id-number"), ("--group", "id-number-group")):
             kept(name, node.run(["id", which, "--", services.POSTGRES]))
         before = log_bytes(node)

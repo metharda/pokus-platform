@@ -622,17 +622,11 @@ def test_a_file_s_mode_is_read_from_a_write_as_incus_reads_it() -> None:
     assert "/other" not in inside.nodes
 
 
-@pytest.mark.parametrize(
-    ("driver", "error", "text"),
-    [("lvm", "ENOSPC", "no space left on device"), ("btrfs", "EDQUOT", "disk quota exceeded")],
-)
-def test_the_state_reports_the_root_disk_and_a_full_one_refuses_a_write(
-    driver: str, error: str, text: str
-) -> None:
-    fake = lab(driver)
+def test_the_state_reports_the_root_disk_and_a_full_one_refuses_a_write() -> None:
+    fake = lab()
     bench = running(fake)
     inside = fake.instance("bench", "web").inside
-    assert (inside.driver, inside.size, inside.usage) == (driver, ROOT_SIZE, IMAGE_USED)
+    assert (inside.size, inside.usage) == (ROOT_SIZE, IMAGE_USED)
 
     def fallocate(target: Inside, asked: Execution) -> Ended | None:
         if asked.argv[:2] != ("fallocate", "--length"):
@@ -645,20 +639,14 @@ def test_the_state_reports_the_root_disk_and_a_full_one_refuses_a_write(
     assert bench.exec("web", ["fallocate", "--length", str(free - 10), "/fill"]).exit_code == 0
     assert bench.state("web").disk == {"root": incus.Disk(ROOT_SIZE - 10, ROOT_SIZE)}
     assert bench.exec("web", ["fallocate", "--length", "11", "/more"]) == incus.Result(
-        1, b"", f"fallocate: {error}".encode()
+        1, b"", b"fallocate: ENOSPC"
     )
     bench.write_file("web", "/nine", b"x" * 9)
     # A write that does not fit is refused, and leaves what fitted.
-    with pytest.raises(incus.IncusError, match=f"500 /two: {text}$"):
+    with pytest.raises(incus.IncusError, match=r"500 /two: no space left on device$"):
         bench.write_file("web", "/two", b"xy")
     assert inside.nodes["/two"].content == b"x"
     assert bench.state("web").disk["root"].usage == ROOT_SIZE
     # A deleted file gives its bytes back.
     bench.delete_file("web", "/fill")
     assert bench.state("web").disk["root"].usage == IMAGE_USED + 10
-
-
-def test_a_storage_driver_the_stand_in_has_no_model_of_is_refused_at_once() -> None:
-    with pytest.raises(ValueError, match="not a storage pool driver of the stand-in"):
-        FakeIncus(driver="zfs")
-    assert (FakeIncus().driver, FakeIncus(driver="btrfs").driver) == ("lvm", "btrfs")

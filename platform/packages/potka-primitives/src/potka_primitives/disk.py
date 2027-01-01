@@ -342,6 +342,9 @@ class DiskUsageBelow(Probe[UsageParams]):
     version = 1
     Params = UsageParams
     reports = frozenset({"size_bytes", "usage_bytes"})
+    expects = frozenset({"percent", "below"})
+    # The use is Incus's to say: nothing reaches the target.
+    asks_target = False
 
     def describe(self, params: UsageParams) -> str:
         """One sentence that says what the probe asks with these parameters."""
@@ -380,6 +383,7 @@ class InodeUsageBelow(Probe[InodeUsageParams]):
     Params = InodeUsageParams
     requires = Requires((STAT,))
     reports = frozenset({"inodes_total", "inodes_used"})
+    expects = frozenset({"percent", "below"})
 
     def describe(self, params: InodeUsageParams) -> str:
         """One sentence that says what the probe asks with these parameters."""

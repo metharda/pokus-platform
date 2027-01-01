@@ -247,9 +247,9 @@ def test_only_a_directory_is_listed() -> None:
     assert inside.listing("/etc/nginx") == ("sites-available", "sites-enabled")
 
 
-@pytest.mark.parametrize(("driver", "full"), [("lvm", "ENOSPC"), ("btrfs", "EDQUOT")])
-def test_the_root_disk_counts_files_and_allocations_and_fills_up(driver: str, full: str) -> None:
-    inside = Inside(size=1000, driver=driver, base=400)
+def test_the_root_disk_counts_files_and_allocations_and_fills_up() -> None:
+    full = "ENOSPC"
+    inside = Inside(size=1000, base=400)
     inside.mkdir("/data")
     inside.write("/data/a", b"x" * 100)
     inside.link("/data/link", "a" * 300)
@@ -285,9 +285,9 @@ def test_the_root_disk_counts_files_and_allocations_and_fills_up(driver: str, fu
     assert inside.listing("/data") == ("a", "link", "more")
 
 
-@pytest.mark.parametrize(("driver", "full"), [("lvm", "ENOSPC"), ("btrfs", "EDQUOT")])
-def test_a_write_to_a_full_disk_keeps_what_fits_and_fails(driver: str, full: str) -> None:
-    inside = Inside(size=1000, driver=driver, base=900)
+def test_a_write_to_a_full_disk_keeps_what_fits_and_fails() -> None:
+    full = "ENOSPC"
+    inside = Inside(size=1000, base=900)
     inside.write("/a", b"x" * 60)
     # A new file: made, with the bytes that fitted, as the server made it (no owner given).
     assert error(inside.write, "/b", b"y" * 51, uid=33, mode=0o600) == full
@@ -319,16 +319,6 @@ def test_a_root_disk_without_a_size_never_fills_up() -> None:
     assert inside.allocate("/fill", 10**15) is None
     inside.write("/big", b"x" * 1000)
     assert inside.usage == 10**15 + 1000
-
-
-def test_the_driver_decides_the_error_and_the_usual_file_system() -> None:
-    assert (Inside().driver, Inside().filesystem) == ("lvm", "ext4")
-    assert Inside(driver="btrfs").filesystem == "btrfs"
-    # A file system of the test's choice on either driver.
-    assert Inside(driver="lvm", filesystem="btrfs").filesystem == "btrfs"
-    for driver in ("ext4", "zfs", "", "LVM"):
-        with pytest.raises(ValueError, match="not a storage pool driver of the stand-in"):
-            Inside(driver=driver)
 
 
 def test_two_insides_are_each_their_own() -> None:

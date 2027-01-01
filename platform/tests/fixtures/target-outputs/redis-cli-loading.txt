@@ -1,0 +1,6 @@
+source: manual
+status: 0
+stream: stdout
+---
+LOADING Redis is loading the dataset in memory
+
