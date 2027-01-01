@@ -9,21 +9,50 @@ can look for the name where only the alias may be.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 
 from potka_incus.fake import FakeIncus
 from potka_incus.inside import Inside
-from potka_primitives.context import Targets
+from potka_primitives.context import Described, Endpoint, Targets
 
 from potka_testing.fake_incus import FINGERPRINT, TARGET, client, lab
 
 PROJECT = "bench"
 # Each alias's instance; the names are what no error and no fact may hold.
 INSTANCES: Mapping[str, str] = {"web": "t-7f3a91c2-n1", "db": "t-7f3a91c2-n2"}
+# The run's probe client, and what the description of the run says of each node to it.
+PROBE_CLIENT = "t-7f3a91c2-p0"
+DESCRIBED: Mapping[str, Described] = {
+    "web": Described(
+        "192.0.2.11",
+        {
+            "site": Endpoint("http", 80, "/"),
+            "items": Endpoint("http", 8080, "/api/items"),
+            "secure": Endpoint("https", 8443, "/health"),
+            "raw": Endpoint("tcp", 9000),
+        },
+    ),
+    "db": Described(
+        "2001:db8::12", {"sql": Endpoint("tcp", 5432), "page": Endpoint("http", 80, "/")}
+    ),
+}
+PROBE_KEY = b"k" * 32
 DIRECTORIES = ("/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/etc", "/srv")
 LINKS = {"/sbin": "usr/sbin", "/bin": "usr/bin"}
 # Where the lab's images have the programs the tests install.
 SBIN = frozenset({"tc", "nginx"})
+
+
+@dataclass
+class Clock:
+    """A clock that a test moves: the seconds the client measures."""
+
+    now: float = 100.0
+
+    def __call__(self) -> float:
+        """The time."""
+        return self.now
 
 
 def run(
@@ -32,15 +61,23 @@ def run(
     programs: Iterable[str] = (),
     aliases: Iterable[str] = ("web", "db"),
     writable: Mapping[str, Sequence[str]] | None = None,
+    asked_from: Iterable[str] | None = None,
+    described: Mapping[str, Described] = DESCRIBED,
+    clock: Callable[[], float] | None = None,
 ) -> tuple[FakeIncus, Targets]:
     """A lab with one running instance for each alias, and the run's targets.
 
     WRITABLE is what a fault may write on each node; without it, nothing anywhere.
+    With ASKED_FROM the run has its probe client, with those programs, and the
+    nodes are described to it as DESCRIBED says.
     """
     fake = lab(driver)
-    incus = client(fake, PROJECT)
+    incus = client(fake, PROJECT, clock=clock)
     nodes = {alias: INSTANCES[alias] for alias in aliases}
-    for name in nodes.values():
+    installed = {name: tuple(programs) for name in nodes.values()}
+    if asked_from is not None:
+        installed[PROBE_CLIENT] = tuple(asked_from)
+    for name, brought in installed.items():
         incus.create(name, fingerprint=FINGERPRINT, profiles=(TARGET,))
         incus.start(name)
         within = fake.instance(PROJECT, name).inside
@@ -48,9 +85,18 @@ def run(
             within.mkdir(directory)
         for link, target in LINKS.items():
             within.link(link, target)
-        for program in programs:
+        for program in brought:
             install(within, program)
-    return fake, Targets(incus, nodes, writable=writable)
+    if asked_from is None:
+        return fake, Targets(incus, nodes, writable=writable)
+    return fake, Targets(
+        incus,
+        nodes,
+        PROBE_CLIENT,
+        writable=writable,
+        described={alias: described[alias] for alias in nodes if alias in described},
+        probe_key=PROBE_KEY,
+    )
 
 
 def install(within: Inside, program: str) -> None:
@@ -62,6 +108,11 @@ def install(within: Inside, program: str) -> None:
 def inside(fake: FakeIncus, alias: str) -> Inside:
     """The inside of the node of that alias."""
     return fake.instance(PROJECT, INSTANCES[alias]).inside
+
+
+def asking(fake: FakeIncus) -> Inside:
+    """The inside of the run's probe client."""
+    return fake.instance(PROJECT, PROBE_CLIENT).inside
 
 
 def state(fake: FakeIncus, alias: str) -> tuple[dict[str, tuple[object, ...]], int]:

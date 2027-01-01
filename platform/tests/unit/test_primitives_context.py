@@ -10,7 +10,7 @@ import pytest
 from potka_incus import client as incus
 from potka_incus.inside import REALPATH_SAYS, Ended, Execution, Inside
 from potka_primitives import context
-from potka_primitives.context import Node, Ran, Targets
+from potka_primitives.context import ENVIRONMENT, Node, Ran, Targets
 from potka_primitives.errors import (
     FAILURES,
     REASONS,
@@ -19,7 +19,7 @@ from potka_primitives.errors import (
     TargetFailure,
     UnknownNode,
 )
-from potka_testing.targets import INSTANCES, inside, install, run
+from potka_testing.targets import INSTANCES, Clock, inside, install, run
 
 WEB = INSTANCES["web"]
 EXEC = f"/1.0/instances/{WEB}/exec"
@@ -382,7 +382,7 @@ def test_every_kind_of_the_client_s_errors_has_a_reason() -> None:
         incus.OperationFailed("x", {}): "operation_failed",
         incus.OutputLost("x", 500, 0): "output_lost",
         incus.IncusError("x", 500): "incus_error",
-        # Only a capped command ends so, and nothing here runs one.
+        # Only a command with a limit ends so: nothing is known of how it ended.
         incus.Unsettled("x"): "incus_error",
         ValueError("x"): "not_sent",
         TypeError("x"): "not_sent",
@@ -679,3 +679,79 @@ def test_install_puts_a_program_where_the_images_have_it() -> None:
     install(web, "tc")
     install(web, "stat")
     assert {"/usr/sbin/tc", "/usr/bin/stat"} <= set(web.nodes)
+
+
+# Commands with a limit
+
+LIMITED = ["timeout", "--kill-after=2s", "7s", "stat", "--", PLACE]
+
+
+def limited(ended: Ended, seconds: float, *, sized: bool = True) -> tuple[Any, Any]:
+    """The node web, on which `stat` ends as ENDED after SECONDS, and its inside."""
+    clock = Clock()
+    fake, targets = run(clock=clock)
+    fake.sized = sized
+
+    def ends(_: Any, asked: Any) -> Ended | None:
+        clock.now += seconds
+        return ended if list(asked.argv) == LIMITED else None
+
+    inside(fake, "web").answer(ends)
+    return targets.node("web"), inside(fake, "web")
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_a_limit_is_a_second_or_more(limit: int) -> None:
+    node, within = limited(Ended(0), 1)
+    with pytest.raises(ValueError, match="a second or more"):
+        node.run(["stat", "--", PLACE], limit=limit)
+    assert within.executions == []
+
+
+def test_a_command_with_a_limit_runs_under_timeout() -> None:
+    node, within = limited(Ended(3, b"out", b"err"), 1)
+    ran = node.run(["stat", "--", PLACE], limit=7, user=5, group=6, cwd="/etc")
+    assert (ran.program, ran.exit_code, ran.stdout, ran.stderr) == ("stat", 3, b"out", b"err")
+    (asked,) = within.executions
+    assert (asked.user, asked.group, asked.cwd) == (5, 6, "/etc")
+    assert dict(asked.environment) == ENVIRONMENT
+
+
+@pytest.mark.parametrize(
+    ("status", "seconds", "reason"),
+    [
+        (124, 7, "timed_out"),
+        (137, 9, "timed_out"),
+        # Ended before the limit, it was not ended by it: the status is its own.
+        (124, 6.9, None),
+        (137, 6.9, None),
+        (0, 9, None),
+        (125, 9, None),
+        (126, 1, "tool_missing"),
+        (127, 9, "tool_missing"),
+    ],
+)
+def test_a_command_ended_at_its_limit_is_told_from_every_other(
+    status: int, seconds: float, reason: str | None
+) -> None:
+    node, _ = limited(Ended(status), seconds)
+    if reason is None:
+        assert node.run(["stat", "--", PLACE], limit=7).exit_code == status
+        return
+    with pytest.raises(Refusal) as refused:
+        node.run(["stat", "--", PLACE], limit=7)
+    assert clean(refused.value) == reason
+    said = (refused.value.alias, refused.value.program, refused.value.status)
+    assert said == ("web", "stat", status)
+
+
+@pytest.mark.parametrize("sized", [True, False])
+def test_an_output_is_kept_whole_or_not_at_all(sized: bool) -> None:
+    # SIZED: whether Incus says how large a record is before it sends it.
+    node, _ = limited(Ended(0, b"x" * context.KEEP), 1, sized=sized)
+    assert len(node.run(["stat", "--", PLACE], limit=7).stdout) == context.KEEP
+    for ended in (Ended(0, b"x" * (context.KEEP + 1)), Ended(0, b"", b"x" * (context.KEEP + 1))):
+        node, _ = limited(ended, 1, sized=sized)
+        with pytest.raises(Refusal) as refused:
+            node.run(["stat", "--", PLACE], limit=7)
+        assert clean(refused.value) == "unexpected_output"

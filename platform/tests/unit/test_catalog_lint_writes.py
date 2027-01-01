@@ -28,9 +28,10 @@ SYSTEMD_S = "it lies in a directory of systemd's, named systemd"
 HOLDS_SYSTEMD_S = "it holds a directory of systemd's"
 NO_TEXT = "it must give its node and its path, each as text"
 NOT_NORMAL = "its path is no absolute path in its normal form"
-# A readable directory of the fixture's database node, and a unit's file in it.
+# A writable directory of the fixture's database node.
 SPARE = "/var/tmp"  # noqa: S108
-UNIT = f"{SPARE}/job.mount"
+# A unit's file in a readable directory of the web node.
+UNIT = "/var/log/nginx/job.mount"
 
 
 @pytest.fixture
@@ -165,9 +166,9 @@ def test_no_patchable_path_is_a_unit_or_in_or_above_a_place_whose_files_are_run(
         entry = patchable.plain(path) if form == "plain" else patchable.nginx(path)
         d["nodes"][0]["patchable_paths"].append(entry)
 
-    edit_yaml(catalog, WEB, change)
+    edit_yaml(catalog, STORE, change)
     assert found(catalog, LIBRARY) == [
-        (WEB, "patchable", f"the node web: the patchable path {path}: {problem}")
+        (STORE, "patchable", f"the node db: the patchable path {path}: {problem}")
     ]
 
 
@@ -192,7 +193,7 @@ def test_a_path_elsewhere_may_be_patched(catalog: Path, path: str, form: str) ->
         entry = patchable.plain(path) if form == "plain" else patchable.nginx(path)
         d["nodes"][0]["patchable_paths"].append(entry)
 
-    edit_yaml(catalog, WEB, change)
+    edit_yaml(catalog, STORE, change)
     assert found(catalog, LIBRARY) == []
 
 
@@ -203,24 +204,24 @@ def test_every_patchable_path_of_every_node_is_checked_for_both(catalog: Path) -
         first["patchable_paths"].append(
             patchable.nginx("/etc/logrotate.d", directives=["include", "listen"])
         )
-        d["nodes"].append(copy.deepcopy(first) | {"alias": "web2"})
+        d["nodes"].append(copy.deepcopy(first) | {"alias": "db2"})
 
-    edit_yaml(catalog, WEB, change)
+    edit_yaml(catalog, STORE, change)
     edit_yaml(
         catalog,
-        STORE,
+        WEB,
         lambda d: d["nodes"][0]["patchable_paths"].append(patchable.plain(UNIT)),
     )
     assert found(catalog, LIBRARY) == sorted(
         [
-            (STORE, "patchable", f"the node db: the patchable path {UNIT}: {A_UNIT}"),
+            (WEB, "patchable", f"the node web: the patchable path {UNIT}: {A_UNIT}"),
             *(
                 (
-                    WEB,
+                    STORE,
                     "patchable",
                     f"the node {alias}: the patchable path /etc/logrotate.d: {problem}",
                 )
-                for alias in ("web", "web2")
+                for alias in ("db", "db2")
                 for problem in (
                     IN_A_PLACE,
                     "its directives name what no patch may write: include",

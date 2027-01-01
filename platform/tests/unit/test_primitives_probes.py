@@ -63,10 +63,15 @@ def test_the_library_has_the_five_probes_of_a_node_s_services() -> None:
     assert sorted(library.PROBES) == [
         "container_state",
         "disk_usage_below",
+        "http_get",
+        "http_post",
+        "http_redirect_chain",
+        "http_roundtrip",
         "inode_usage_below",
         "pg_query",
         "pg_ready",
         "redis_ping",
+        "tcp_connect",
         "unit_state",
     ]
     assert UnitInState.requires == Requires((units.SYSTEMCTL,))

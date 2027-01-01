@@ -36,9 +36,11 @@ nodes:
       - /etc/fixture-app
       - /srv/fixture-app/index.html
     endpoints:
-      - {name: site, scheme: http, port: 80, path: /}
+      - {name: site, scheme: http, port: 80, path: /, keeps_nothing: true}
 health:
   - probe: unit_state
     params: {node: web, unit: nginx.service, state: active}
   - probe: http_get
     params: {node: web, endpoint: site, status: 200}
+  - probe: nginx_config_valid
+    params: {node: web, valid: true}

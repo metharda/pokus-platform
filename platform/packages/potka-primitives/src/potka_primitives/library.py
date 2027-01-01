@@ -6,7 +6,7 @@ from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 from typing import Any
 
-from potka_primitives import disk, files, nginx, services, units
+from potka_primitives import disk, files, network, nginx, services, units
 from potka_primitives.base import Primitive, Probe, Step
 from potka_primitives.errors import UnknownName
 
@@ -34,7 +34,9 @@ PRIMITIVES: Mapping[str, type[Primitive[Any]]] = index(
         *units.PRIMITIVES,
     )
 )
-PROBES: Mapping[str, type[Probe[Any]]] = index((*disk.PROBES, *services.PROBES, *units.PROBES))
+PROBES: Mapping[str, type[Probe[Any]]] = index(
+    (*disk.PROBES, *network.PROBES, *services.PROBES, *units.PROBES)
+)
 
 
 def primitive(name: str) -> Primitive[Any]:

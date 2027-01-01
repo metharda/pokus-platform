@@ -13,7 +13,8 @@ from potka_core.catalog import lint
 from potka_core.images import load_table
 from potka_incus import client as incus
 from potka_incus.fake import FakeIncus
-from potka_primitives import context, files, library
+from potka_incus.inside import Ended, Execution, Inside
+from potka_primitives import context, files, library, network
 from potka_primitives.base import BASE_IMAGE, Primitive
 from potka_primitives.context import Targets
 from potka_primitives.errors import FaultFailed, SetupRefused, TargetFailure
@@ -21,7 +22,7 @@ from potka_primitives.values import below
 from potka_testing import outputs
 from potka_testing.target_disk import Disk
 from potka_testing.target_units import Files, Units
-from potka_testing.targets import INSTANCES, inside, run, state
+from potka_testing.targets import INSTANCES, asking, inside, run, state
 from potka_testing.tool_views import LIBRARY
 
 MARK = "zqmarked"
@@ -67,11 +68,28 @@ FAULTS: dict[str, dict[str, Any]] = {
 PROBES: dict[str, dict[str, Any]] = {
     "container_state": {"container": "web", "state": "running"},
     "disk_usage_below": {"percent": 90},
+    "http_get": {"endpoint": "site", "status": 200, "body_matches": MARK},
+    "http_post": {"endpoint": "items", "body": "{}", "status": 201},
+    "http_redirect_chain": {"endpoint": "site", "status": 200},
+    "http_roundtrip": {"send": "items", "read": "items", "field": "name"},
     "inode_usage_below": {"path": "/srv", "percent": 90},
     "pg_query": {"database": "appdb", "query": "SELECT 1"},
     "pg_ready": {},
     "redis_ping": {},
+    "tcp_connect": {"endpoint": "raw"},
     "unit_state": {"unit": "nginx.service", "state": "active"},
+}
+# Another expectation of each probe that has one.
+OTHERWISE: dict[str, dict[str, Any]] = {
+    "container_state": {"state": "exited"},
+    "disk_usage_below": {"percent": 1, "below": False},
+    "http_get": {"status": None, "body_matches": None, "error": "broken"},
+    "http_post": {"status": 500},
+    "http_redirect_chain": {"status": None, "cycle": True, "first": "/new"},
+    "inode_usage_below": {"percent": 1, "below": False},
+    "pg_ready": {"ready": False},
+    "tcp_connect": {"open": False},
+    "unit_state": {"state": "failed"},
 }
 PROGRAMS = (
     "chmod",
@@ -90,6 +108,8 @@ PROGRAMS = (
     "tc",
     "touch",
 )
+# What the probes run on the run's probe client.
+CLIENTS = ("curl", "grep", "nc")
 # What the probes of a node's services run, each ending as its kept output has it.
 ASKED: dict[tuple[str, ...], str] = {
     ("docker", "inspect", "--type=container", "--format={{.State.Status}}", "--", "web"): (
@@ -115,12 +135,26 @@ STATEMENT = (
 DECLARED = ("/etc", "/srv", "/var/lib/postgresql")
 
 
+def answered(inside: Inside, asked: Execution) -> Ended:
+    """How a client program ends that finds everything as it should be."""
+    if asked.argv[3] != "curl":
+        return Ended()
+    if "--data-raw" in asked.argv:
+        # What was sent last is what is read next.
+        inside.write("/tmp/sent", asked.argv[asked.argv.index("--data-raw") + 1].encode())  # noqa: S108
+        return Ended(0, b"", b"201 0.001000 0 ")
+    sent = inside.nodes.get("/tmp/sent")  # noqa: S108
+    return Ended(0, sent.content if sent else b"", b"200 0.001000 0 ")
+
+
 def prepared(writable: tuple[str, ...] = DECLARED) -> tuple[FakeIncus, Targets, Units]:
     """A node on which every fault of the library can be made once, and its units.
 
     WRITABLE is what a fault may write on it.
     """
-    fake, targets = run(programs=PROGRAMS, writable={"web": writable})
+    fake, targets = run(programs=PROGRAMS, writable={"web": writable}, asked_from=CLIENTS)
+    asking(fake).mkdir("/tmp")  # noqa: S108
+    asking(fake).answer(answered)
     within = inside(fake, "web")
     Files(within)
     Disk(within, inodes=1_000_000, taken=1000)
@@ -162,7 +196,7 @@ def made(name: str) -> tuple[FakeIncus, Primitive[Any], Any, Callable[[], Any]]:
 
 def test_the_library_and_the_lint_s_lists_agree() -> None:
     assert set(FAULTS) == set(library.PRIMITIVES) and len(FAULTS) == 16
-    assert set(PROBES) == set(library.PROBES) and len(PROBES) == 7
+    assert set(PROBES) == set(library.PROBES) and len(PROBES) == 12
     assert set(lint.PRIMITIVES) - set(library.PRIMITIVES) == NOT_BUILT
     assert set(library.PRIMITIVES) <= lint.PRIMITIVES
     assert NOT_BUILT == lint.LOAD_PRIMITIVES | set(lint.TOOLS) | lint.UNSUPPORTED
@@ -214,6 +248,7 @@ CLIENT_CALLS = (
     "instance",
     "state",
     "exec",
+    "exec_capped",
     "read_file",
     "write_file",
     "delete_file",
@@ -222,7 +257,11 @@ CLIENT_CALLS = (
 
 
 @pytest.mark.parametrize("name", sorted(PROBES))
-def test_a_probe_changes_nothing_and_runs_only_the_programs_it_names(name: str) -> None:
+def test_a_probe_changes_nothing_and_runs_only_the_programs_it_names(
+    name: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The one value a probe makes anew is made from the time.
+    monkeypatch.setattr(network, "time_ns", lambda: 1)
     fake, targets, table = prepared()
     within = inside(fake, "web")
     probe = library.probe(name)
@@ -233,18 +272,41 @@ def test_a_probe_changes_nothing_and_runs_only_the_programs_it_names(name: str) 
     assert state(fake, "web") == held and (table.units, table.asked) == (units, [])
     ran = {asked.argv[0] for asked in within.executions}
     assert ran <= {program.name for program in probe.requires.programs}, sorted(ran)
+    # On the probe client it runs each program it names there, always with a limit.
+    beside = asking(fake)
+    assert {asked.argv[0] for asked in beside.executions} <= {"timeout"}
+    clients = {program.name for program in probe.requires.from_client}
+    assert {asked.argv[3] for asked in beside.executions} == clients
     assert set(verdict.facts) <= probe.reports
     assert all(type(value) is int or value in probe.words for value in verdict.facts.values())
     # No command names the library, the lab or a step, where a target's processes show.
     steps = (*library.PRIMITIVES, *library.PROBES)
     words = [b"pokus", b"pinka", b"potka", *(one.encode() for one in steps)]
-    for one in within.executions:
+    for one in (*within.executions, *beside.executions):
         line = " ".join(one.argv).encode().lower()
         assert not [word for word in words if word in line], one.argv
     # The same again gives the same commands and the same verdict.
-    asked = list(within.executions)
+    asked, before = list(within.executions), list(beside.executions)
     assert probe.run(targets, params) == verdict
     assert within.executions[len(asked) :] == asked
+    assert beside.executions[len(before) :] == before
+
+
+def test_what_is_expected_changes_nothing_that_reaches_a_node() -> None:
+    assert set(OTHERWISE) == {name for name, probe in library.PROBES.items() if probe.expects}
+    for name, other in OTHERWISE.items():
+        probe = library.probe(name)
+        assert set(other) == probe.expects - {"body_equals", "body_contains"}, name
+        reached = []
+        for more in ({}, other):
+            fake, targets, _ = prepared()
+            given = {"node": "web", **PROBES[name], **more}
+            given = {key: value for key, value in given.items() if value is not None}
+            assert probe.run(targets, probe.parameters(given)).outcome != "error"
+            sent = [one for one in asking(fake).executions if "grep" not in one.argv]
+            reached.append((inside(fake, "web").executions, sent))
+        assert reached[0] == reached[1], name
+        assert any(reached[0]) == probe.asks_target, name
 
 
 @pytest.mark.parametrize("name", sorted(PROBES))
@@ -262,7 +324,8 @@ def test_every_error_of_the_client_under_a_probe_is_the_library_s(
             with pytest.raises(TargetFailure) as failed:
                 probe.run(targets, params)
         failure = failed.value
-        assert asked and (str(failure), failure.alias) == (context._failure(error), "web")
+        where = "probe-client" if probe.requires.from_client else "web"
+        assert asked and (str(failure), failure.alias) == (context._failure(error), where)
         assert failure.__cause__ is None and failure.__context__ is None
         text = f"{failure!r} {vars(failure)}"
         assert MARK not in text and INSTANCES["web"] not in text
@@ -356,6 +419,12 @@ def test_every_program_of_the_library_is_the_service_s_own_or_in_every_golden_im
                 or program.package in BASE_IMAGE
                 or table.everywhere(program.package)
             ), (step.name, program.name)
+    # The probe client's image carries every program a probe runs there.
+    beside = {one for step in library.PROBES.values() for one in step.requires.from_client}
+    assert beside == {network.CURL, network.GREP, network.NC}
+    assert sorted(one.name for one in beside) == sorted(CLIENTS)
+    for program in beside:
+        assert program.package in BASE_IMAGE or table.everywhere(program.package), program.name
     assert packages == {
         "chmod": "coreutils",
         "chown": "coreutils",

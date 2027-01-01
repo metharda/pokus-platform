@@ -43,7 +43,7 @@ from potka_primitives.values import Alias
 
 # The packages of the operating system image itself, which every golden image is built
 # from and which no table of what a blueprint adds can list.
-BASE_IMAGE: Final = frozenset({"coreutils", "systemd", "util-linux"})
+BASE_IMAGE: Final = frozenset({"coreutils", "grep", "systemd", "util-linux"})
 _NAME: Final = re.compile(r"[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)?")
 _PROGRAM: Final = re.compile(r"[a-z][a-z0-9_.+-]*")
 
@@ -75,10 +75,13 @@ class Requires:
             that every golden image carries.
         service: The package of the service it acts on, which the image of
             the node must carry; None when it acts on no service.
+        from_client: Every program it runs on the run's probe client, each
+            of a package that every golden image carries.
     """
 
     programs: tuple[Program, ...] = ()
     service: str | None = None
+    from_client: tuple[Program, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -95,6 +98,22 @@ class Effects:
     files: tuple[str, ...] = ()
     units: tuple[str, ...] = ()
     other: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Asked:
+    """An endpoint of its node that a probe asks.
+
+    Attributes:
+        endpoint: The endpoint's name.
+        http: Whether it must be an http or https endpoint.
+        keeps_nothing: Whether it must be one that keeps nothing of what
+            is sent to it.
+    """
+
+    endpoint: str
+    http: bool = False
+    keeps_nothing: bool = False
 
 
 @dataclass(frozen=True)
@@ -176,8 +195,9 @@ class Step[P: Params]:
         Raises:
             TypeError: A class with a name lacks its version or its
                 parameter model, has a name or a program of another form,
-                or would answer one of the base classes' own calls with
-                something else, whoever in its bases defines it.
+                expects what is no parameter, or would answer one of the
+                base classes' own calls with something else, whoever in its
+                bases defines it.
         """
         super().__init_subclass__(**kwargs)
         for base, calls in _SEALED:
@@ -201,9 +221,11 @@ class Step[P: Params]:
         model = cls.__dict__.get("Params")
         if not (isinstance(model, type) and issubclass(model, Params)):
             raise TypeError(f"{cls.__name__}: no parameter model")
-        for program in cls.requires.programs:
+        for program in (*cls.requires.programs, *cls.requires.from_client):
             if _PROGRAM.fullmatch(program.name) is None:
                 raise TypeError(f"{cls.__name__}: a program is a name without a directory")
+        if not getattr(cls, "expects", frozenset()) <= set(model.model_fields):
+            raise TypeError(f"{cls.__name__}: what it expects is no parameter of its own")
 
     @classmethod
     def parameters(cls, given: Mapping[str, JsonValue]) -> P:
@@ -321,7 +343,20 @@ class Probe[P: Params](Step[P]):
     A refusal that a probe lets pass is an ``error``: the probe could not
     measure. Where a refusal means that what the probe asks is not so (the
     file it should find is gone), the probe catches it and says ``failed``.
+
+    Attributes:
+        expects: The parameters that say what is expected of what is
+            measured. Two steps that differ in no other ask a target the
+            same: the same requests and commands reach it.
+        asks_target: Whether anything of the probe reaches the target.
     """
+
+    expects: ClassVar[frozenset[str]] = frozenset()
+    asks_target: ClassVar[bool] = True
+
+    def endpoints(self, params: P) -> tuple[Asked, ...]:
+        """The endpoints of the step's node that the probe asks with these parameters."""
+        return ()
 
     def _measure(self, targets: Targets, params: P) -> Verdict:
         """Measure, and say whether what was measured is as the parameters ask."""

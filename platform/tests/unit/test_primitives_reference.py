@@ -232,10 +232,22 @@ def test_a_list_s_entries_and_what_holds_of_several_parameters_stand_below_the_t
             "`host` is given with the defect `bad_upstream_host` and with no other."
         ),
         "pg.break_hba": "The unit is the cluster's whose file it is, or `postgresql.service`.",
+        "http_redirect_chain": "One of `status` and `cycle` is given.",
+        "http_get": (
+            "One of `status` and `error` is given, and with `status` at most one of the bodies."
+            " The bodies are `body_equals`, `body_contains` and `body_matches`."
+        ),
     }.items():
         assert section(page, name).endswith(f" |\n\n{said}\n\n"), name
     whole = [name for name, step in STEPS.items() if _whole(step.Params)]
-    assert sorted(whole) == ["net.netem", "nginx.corrupt_conf", "permissions.break", "pg.break_hba"]
+    assert sorted(whole) == [
+        "http_get",
+        "http_redirect_chain",
+        "net.netem",
+        "nginx.corrupt_conf",
+        "permissions.break",
+        "pg.break_hba",
+    ]
 
 
 def _whole(model: type[BaseModel]) -> list[Callable[..., Any]]:
@@ -274,8 +286,8 @@ def test_every_validator_of_every_model_has_its_words_in_the_step_s_section() ->
                 shown = " ".join(part.split()).replace("``", "`").removesuffix(".")
                 assert shown[1:] in said, (name, validator.__name__)
         found.update(asking)
-    # The walk above finds them: seventeen validators of fields, four of whole models.
-    assert len(found) == 21 and len({one for s in STEPS.values() for one in _whole(s.Params)}) == 4
+    # The walk above finds them: twenty-one validators of fields, six of whole models.
+    assert len(found) == 27 and len({one for s in STEPS.values() for one in _whole(s.Params)}) == 6
 
 
 def test_a_section_says_the_step_s_words_version_programs_service_and_facts() -> None:
@@ -297,10 +309,18 @@ def test_a_section_says_the_step_s_words_version_programs_service_and_facts() ->
         "- Acts on the service of the package `postgresql`, which the golden image of its node"
         " must carry.\n"
         "- Reports: `status`.\n"
+        "- Says what is expected: `ready`. Every other parameter is part of what is asked.\n"
         "\n"
         "| Parameter | Type | Required | Rule | Description |\n"
         "| --- | --- | --- | --- | --- |\n"
     )
+    # What runs beside the node is named as such, and a probe that expects nothing of its
+    # own has no line on it.
+    client = "- Runs no program in the node.\n- Runs on the run's probe client: "
+    assert f"{client}`curl` (curl), `grep` (grep).\n" in section(page, "http_get")
+    trip = section(page, "http_roundtrip")
+    assert f"{client}`curl` (curl).\n" in trip and "Says what is expected" not in trip
+    assert "probe client" not in section(page, "pg_ready")
     assert section(page, "net.netem").startswith(
         "### `net.netem`\n"
         "\n"
@@ -324,10 +344,12 @@ def test_a_section_says_the_step_s_words_version_programs_service_and_facts() ->
         assert lines.count(f"- Version: {step.version}.") == 1, name
         programs = [f"`{one.name}` ({one.package})" for one in step.requires.programs]
         runs = [line for line in lines if line.startswith("- Runs ")]
+        beside = [f"`{one.name}` ({one.package})" for one in step.requires.from_client]
         assert runs == [
             f"- Runs in the node: {', '.join(programs)}."
             if programs
-            else "- Runs no program in the node."
+            else "- Runs no program in the node.",
+            *([f"- Runs on the run's probe client: {', '.join(beside)}."] if beside else []),
         ], name
         acts = [line for line in lines if line.startswith("- Acts on ")]
         assert acts == (

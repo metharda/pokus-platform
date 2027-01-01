@@ -67,6 +67,7 @@ class State(Probe[StateParams]):
     name = "unit_state"
     version = 1
     Params = StateParams
+    expects = frozenset({"state"})
 
     def describe(self, params: StateParams) -> str:
         return "Reads a unit's state."

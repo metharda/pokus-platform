@@ -306,6 +306,7 @@ class UnitInState(Probe[StateParams]):
     Params = StateParams
     requires = Requires((SYSTEMCTL,))
     reports = frozenset({"load_state", "active_state"})
+    expects = frozenset({"state"})
     words = frozenset({*LOAD_STATES, *ACTIVE_STATES})
 
     def describe(self, params: StateParams) -> str:

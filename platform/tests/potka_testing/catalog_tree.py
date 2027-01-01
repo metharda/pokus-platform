@@ -35,7 +35,15 @@ def blueprint_data() -> dict[str, Any]:
                     patchable.plain("/etc/fixture"),
                 ],
                 "fault_write_paths": ["/srv", "/etc/nginx/nginx.conf"],
-                "endpoints": [{"name": "site", "scheme": "http", "port": 80, "path": "/"}],
+                "endpoints": [
+                    {
+                        "name": "site",
+                        "scheme": "http",
+                        "port": 80,
+                        "path": "/",
+                        "keeps_nothing": True,
+                    }
+                ],
             },
             {
                 "alias": "cache",
@@ -45,7 +53,15 @@ def blueprint_data() -> dict[str, Any]:
                 "allowed_read_paths": ["/etc/redis"],
                 "patchable_paths": [],
                 "fault_write_paths": [],
-                "endpoints": [{"name": "store", "scheme": "tcp", "port": 6379, "path": None}],
+                "endpoints": [
+                    {
+                        "name": "store",
+                        "scheme": "tcp",
+                        "port": 6379,
+                        "path": None,
+                        "keeps_nothing": None,
+                    }
+                ],
             },
         ],
         "health": [

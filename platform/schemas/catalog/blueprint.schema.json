@@ -71,6 +71,18 @@
       "additionalProperties": false,
       "description": "An endpoint of a node that probes reach from the probe client.",
       "properties": {
+        "keeps_nothing": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Whether what is sent to an http or https endpoint leaves nothing in the application;\nnull for tcp.",
+          "title": "Keeps Nothing"
+        },
         "name": {
           "description": "The endpoint's name.",
           "maxLength": 63,
@@ -113,7 +125,8 @@
         "name",
         "scheme",
         "port",
-        "path"
+        "path",
+        "keeps_nothing"
       ],
       "title": "Endpoint",
       "type": "object"

@@ -450,13 +450,23 @@ def test_the_library_has_only_names_the_lint_knows_and_none_that_is_not_built() 
         assert library.primitive(name) if name in library.PRIMITIVES else library.probe(name)
 
 
+def test_what_a_probe_expects_is_a_parameter_of_its_own() -> None:
+    with pytest.raises(TypeError, match="no parameter of its own"):
+
+        class Misspelt(Probe[Params]):
+            name = "misspelt"
+            version = 1
+            Params = Params
+            expects = frozenset({"nodes"})
+
+
 def test_every_program_is_the_service_s_own_or_in_every_golden_image() -> None:
     from potka_core.images import load_table
 
     table = load_table()
-    assert BASE_IMAGE == {"coreutils", "util-linux", "systemd"}
+    assert BASE_IMAGE == {"coreutils", "grep", "util-linux", "systemd"}
     # The table lists what a blueprint adds to its operating system image: it has none
-    # of the three, which is why the library names them.
+    # of the four, which is why the library names them.
     assert not any(table.everywhere(package) for package in BASE_IMAGE)
     steps: list[type[Step[Any]]] = [Note, *library.PRIMITIVES.values(), *library.PROBES.values()]
     for step in steps:
@@ -466,4 +476,4 @@ def test_every_program_is_the_service_s_own_or_in_every_golden_image() -> None:
                 or program.package in BASE_IMAGE
                 or table.everywhere(program.package)
             ), (step.name, program.name)
-    assert base.Requires() == Requires((), None)
+    assert base.Requires() == Requires((), None, ())

@@ -72,7 +72,8 @@ COUNTED = {b":ext2/ext3\n": "stat-fs-ext4", b":btrfs\n": "stat-fs-btrfs"}
 # The programs of the operating system image's own packages that the library runs:
 # no table of what a blueprint installs can say that they are there.
 OF_THE_IMAGE = {
-    "coreutils": ("chmod", "chown", "mkdir", "stat", "touch"),
+    "coreutils": ("chmod", "chown", "mkdir", "stat", "timeout", "touch"),
+    "grep": ("grep",),
     "systemd": ("systemctl",),
     "util-linux": ("fallocate", "findmnt"),
 }

@@ -486,6 +486,7 @@ class ContainerState(Probe[ContainerStateParams]):
     Params = ContainerStateParams
     requires = Requires((SYSTEMCTL, DOCKER), service="docker.io")
     reports = frozenset({"daemon_active_state", "state"})
+    expects = frozenset({"state"})
     words = frozenset({*ACTIVE_STATES, *CONTAINER_STATES, ABSENT})
 
     def describe(self, params: ContainerStateParams) -> str:
@@ -569,6 +570,7 @@ class PgReady(Probe[ReadyParams]):
     Params = ReadyParams
     requires = Requires((ID, PG_ISREADY), service="postgresql")
     reports = frozenset({"status"})
+    expects = frozenset({"ready"})
 
     def describe(self, params: ReadyParams) -> str:
         """One sentence that says what the probe asks with these parameters."""

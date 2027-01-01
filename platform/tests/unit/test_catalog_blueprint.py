@@ -181,6 +181,15 @@ RUNNERS = "a validator has its user and its group, and a path without one has ne
             lambda d: d["nodes"][1]["endpoints"][0].update(path="/"),
             "an http or https endpoint has a path, and a tcp endpoint has none",
         ),
+        # Whether it keeps what it is sent is said of every HTTP endpoint and of no other.
+        *(
+            (change, "an http or https endpoint says whether it keeps nothing")
+            for change in (
+                lambda d: d["nodes"][0]["endpoints"][0].update(keeps_nothing=None),
+                lambda d: d["nodes"][1]["endpoints"][0].update(keeps_nothing=True),
+                lambda d: d["nodes"][1]["endpoints"][0].update(keeps_nothing=False),
+            )
+        ),
     ],
 )
 def test_a_blueprint_that_contradicts_itself_is_refused(change: Any, message: str) -> None:
@@ -286,7 +295,13 @@ def test_an_https_endpoint_the_largest_numbers_and_a_literal_dollar_sign() -> No
     data["version"] = 2**53 - 1
     data["nodes"][0]["derived"]["version"] = 2**53 - 1
     data["nodes"][0]["endpoints"].append(
-        {"name": "secure", "scheme": "https", "port": 65535, "path": "/health"}
+        {
+            "name": "secure",
+            "scheme": "https",
+            "port": 65535,
+            "path": "/health",
+            "keeps_nothing": False,
+        }
     )
     data["nodes"][0]["components"][0]["settings"].update(limit=2**53 - 1, ratio=-0.5, zero=0)
     data["health"][0]["params"]["body"] = "costs 5 $$"
@@ -391,6 +406,10 @@ NOT_A_DIRECTIVE = [
         lambda d: d["nodes"][0]["endpoints"][0].update(path="/a b"),
         lambda d: d["nodes"][0]["endpoints"][0].update(host="web.example.com"),
         lambda d: d["nodes"][0]["endpoints"][0].pop("path"),
+        lambda d: d["nodes"][0]["endpoints"][0].pop("keeps_nothing"),
+        lambda d: d["nodes"][1]["endpoints"][0].pop("keeps_nothing"),
+        lambda d: d["nodes"][0]["endpoints"][0].update(keeps_nothing="yes"),
+        lambda d: d["nodes"][0]["endpoints"][0].update(keeps_nothing=1),
     ],
 )
 def test_a_malformed_blueprint_is_refused(change: Any) -> None:

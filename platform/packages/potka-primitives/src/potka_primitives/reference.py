@@ -28,7 +28,7 @@ from pydantic import AfterValidator, BaseModel
 from pydantic.fields import FieldInfo
 
 from potka_primitives import library
-from potka_primitives.base import Step
+from potka_primitives.base import Probe, Step
 
 FRONT_MATTER: Final = (
     "---",
@@ -57,6 +57,7 @@ _KNOWN: Final = frozenset(
         "maxLength",
         "maximum",
         "minItems",
+        "minLength",
         "minimum",
         "pattern",
         "title",
@@ -189,7 +190,9 @@ def _rule(schema: Mapping[str, Any], whose: str) -> list[str]:
         said.append(f"from {schema.get('minimum', 'any')} to {schema.get('maximum', 'any')}")
     if "pattern" in schema:
         said.append(f"matches {_code(schema['pattern'])}")
-    if "maxLength" in schema:
+    if "minLength" in schema:
+        said.append(f"{schema['minLength']} to {schema.get('maxLength', 'any')} characters")
+    elif "maxLength" in schema:
         said.append(f"at most {schema['maxLength']} characters")
     if "minItems" in schema or "maxItems" in schema:
         said.append(f"{schema.get('minItems', 0)} to {schema.get('maxItems', 'any')} entries")
@@ -334,6 +337,9 @@ def entry(step: type[Step[Any]]) -> list[str]:
     lines.append(
         f"- Runs in the node: {programs}." if programs else "- Runs no program in the node."
     )
+    asking = ", ".join(f"`{one.name}` ({one.package})" for one in step.requires.from_client)
+    if asking:
+        lines.append(f"- Runs on the run's probe client: {asking}.")
     if step.requires.service is not None:
         lines.append(
             f"- Acts on the service of the package `{step.requires.service}`, which the golden"
@@ -341,6 +347,16 @@ def entry(step: type[Step[Any]]) -> list[str]:
         )
     if step.reports:
         lines.append("- Reports: " + ", ".join(_code(name) for name in sorted(step.reports)) + ".")
+    if issubclass(step, Probe) and step.expects:
+        lines.append(
+            "- Says what is expected: "
+            + ", ".join(_code(name) for name in sorted(step.expects))
+            + (
+                ". Every other parameter is part of what is asked."
+                if step.asks_target
+                else ". Nothing of the probe reaches the node."
+            )
+        )
     return [*lines, "", *_parameters(step)]
 
 
