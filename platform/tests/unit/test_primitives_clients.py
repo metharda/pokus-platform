@@ -218,7 +218,6 @@ def test_the_ways_in_which_no_answer_comes(targets: Targets) -> None:
         ("slow", {"within_ms": 100}, "no_answer"),
         ("silent", {"within_ms": 200}, "no_answer"),
         ("drop", {}, "broken"),
-        ("coding", {}, "broken"),
         ("header", {}, "broken"),
         ("other-protocol", {}, "broken"),
     ):
@@ -228,6 +227,17 @@ def test_the_ways_in_which_no_answer_comes(targets: Targets) -> None:
     # With time enough the slow one answers.
     outcome, facts = ask(targets, "http_get", endpoint="slow", status=200)
     assert outcome == "passed" and int(facts["milliseconds"]) >= 500
+
+
+def test_a_transfer_coding_nobody_knows_is_an_answer_or_a_broken_one(targets: Targets) -> None:
+    # curl 8.5 takes the body as it comes, and curl 8.18 refuses it. Both say something of the
+    # target, so the probe never ends without a verdict.
+    outcome, facts = ask(targets, "http_get", endpoint="coding", status=200)
+    del facts["milliseconds"]
+    assert (outcome, facts) in (
+        ("passed", {"status": 200, "bytes": len("body")}),
+        ("failed", {"error": "broken"}),
+    )
 
 
 @pytest.mark.parametrize(("endpoint", "begun"), [("large", False), ("stream", True)])
