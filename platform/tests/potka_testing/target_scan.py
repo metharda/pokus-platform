@@ -60,14 +60,21 @@ class Scanned:
     def _below(self, places: list[str], expression: list[str]) -> tuple[list[str], list[str]]:
         """What lies below PLACES but for what EXPRESSION prunes, and the rest of it."""
         end = expression.index(")")
-        away = expression[2:end:3]
-        assert expression[1:end:3] == ["-path"] * len(away), expression
+        tests = [one.split() for one in " ".join(expression[1:end]).split(" -o ")]
+        # A directory that only has the name of a file that is put away is looked into.
+        away = [one[-1] for one in tests if one[:-1] == ["-path"]]
+        files = [one[-1] for one in tests if one[:-1] == ["-type", "f", "-path"]]
+        assert len(away) + len(files) == len(tests), expression
         assert expression[end + 1 : end + 3] == ["-prune", "-o"], expression
         found = [
             path
             for path in sorted(self.within.nodes)
             if any(path == one or path.startswith(one.rstrip("/") + "/") for one in places)
             and not any(path == one or path.startswith(one + "/") for one in away)
+            and not (
+                self.within.nodes[path].kind == "file"
+                and any(fnmatch.fnmatchcase(path, one) for one in files)
+            )
         ]
         return found, expression[end + 3 :]
 
@@ -156,7 +163,9 @@ class Scanned:
                     b"".join(one.encode() + b"\0" for one in kept),
                     self._missing([one for one in paths if one not in within.nodes]),
                 )
-            case ("journalctl", *_, fields) if fields.endswith(",SYSLOG_IDENTIFIER,_CMDLINE"):
+            case ("journalctl", *_, "--namespace=*", _, fields) if fields.endswith(
+                ",SYSLOG_IDENTIFIER,_COMM,_CMDLINE"
+            ):
                 said = [self.texts.get(one, b"") for one in ("journal", "writers", "command lines")]
                 ended = Ended(0, b"\n".join(said))
             case _ if known is not None:

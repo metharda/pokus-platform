@@ -666,7 +666,13 @@ def test_too_many_instances_to_compare_is_a_finding(catalog: Path, profile: None
         load(
             "its value has more than 10000 combinations of parameter values, too many to compare"
             " with the normal value of batch_size"
-        )
+        ),
+        (
+            ONE,
+            "traces",
+            "inject.2: proc.cpu_hog: its parameters have a text with more than 10000 combinations"
+            " of parameter values: they cannot all be read",
+        ),
     ]
     # One parameter alone is never too many, and neither are exactly ten thousand.
     edit_yaml(catalog, ONE, lambda d: d["parameters"].update(ranges(99)))

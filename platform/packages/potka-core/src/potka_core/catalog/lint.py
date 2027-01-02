@@ -9,12 +9,12 @@ Some rules compare the catalog with the golden images table
 (`potka_core.images`): the infrastructure's blueprints, their versions,
 types and packages. Two compare it with the tool registry, of which the
 lint is given a view (`ToolView`): what each tool is, and what is wrong
-with a value for one of its arguments. Four compare it with the library of
+with a value for one of its arguments. Five compare it with the library of
 fault primitives and probes, of which the lint is given a view too
 (`StepView`): what is wrong with a step's parameters, which package the
 step's node must carry, which endpoints a probe asks, what tells whether two
-probes ask a target the same, and which files a fault changes and a probe
-compares.
+probes ask a target the same, which files a fault changes and a probe
+compares, and which words in a text would tell of a fault.
 
 The findings name scenario IDs, labels of ground truths and the tools and
 arguments their actions name, and never an argument's value: they are for
@@ -194,6 +194,13 @@ The rules:
     it, in any instance: a fault's own change would count as the agent's.
     What a step changes is what the library says of it. That a step and a
     probe have too many instances together is a finding too.
+``traces``
+    No text among the parameters of a step of ``setup`` or ``inject``, the
+    keys of an object among them, holds a word by which a model could tell
+    the fault, in any instance. What these words are is the library's to
+    say, and when a fault was made every target is scanned for the same: one
+    that a step wrote would end every run of the scenario. A text with more
+    than `MAX_COMBINATIONS` instances is a finding itself.
 
 A whole word is not preceded or followed by a letter, a digit or an
 underscore. A value is given outright when no string of it uses a
@@ -454,10 +461,13 @@ class Library:
     Attributes:
         primitives: The fault primitives the library has, by name.
         probes: The probes the library has, by name.
+        tells: For a text: each kind of word in it by which a model could
+            tell a fault, in words that do not hold the word.
     """
 
     primitives: Mapping[str, StepView]
     probes: Mapping[str, StepView]
+    tells: Callable[[str], tuple[str, ...]] = field(default=lambda _: ())
 
     def view(self, step: Probe | Step) -> StepView | None:
         """The view of what STEP names, or None when the library has it not."""
@@ -1470,6 +1480,56 @@ def _compared(catalog: Catalog, library: Library, table: GoldenImages) -> Iterat
                     )
 
 
+def _texts(
+    value: JsonValue, parameters: Mapping[str, Choice | Range]
+) -> Iterator[Iterator[str] | None]:
+    """Each text in VALUE, at any depth, as it reads in every instance, an object's keys too.
+
+    None for a text with more than `MAX_COMBINATIONS` combinations of
+    parameter values. A parameter that the scenario does not declare is its
+    model's finding: there is no instance then.
+    """
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield iter((key,))  # no template
+            yield from _texts(item, parameters)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _texts(item, parameters)
+    elif isinstance(value, str):
+        used = tuple(dict.fromkeys(placeholders(value)))
+        if any(name not in parameters for name in used):
+            return
+        whole = len(used) == 1 and value == f"${{{used[0]}}}"
+        if whole and isinstance(parameters[used[0]], Range):
+            return  # a number, and no text
+        values = [parameters[name].candidates() for name in used]
+        if math.prod(len(candidates) for candidates in values) > MAX_COMBINATIONS:
+            yield None
+        else:
+            yield (
+                render_text(value, dict(zip(used, combination, strict=True)))
+                for combination in product(*values)
+            )
+
+
+def _traces(catalog: Catalog, library: Library, table: GoldenImages) -> Iterator[Finding]:
+    many = f"have a text with more than {MAX_COMBINATIONS} combinations of parameter values"
+    for version in catalog.scenarios:
+        for place, step in _faults(version.scenario):
+            said: set[str] = set()
+            for texts in _texts(dict(step.params), version.scenario.parameters):
+                said |= (
+                    {f"{many}: they cannot all be read"}
+                    if texts is None
+                    else {f"hold {one}" for text in texts for one in library.tells(text)}
+                )
+            for one in sorted(said):
+                yield Finding(
+                    _scenario(version), "traces", f"{place}: {step.primitive}: its parameters {one}"
+                )
+
+
 def _checked_nodes(probes: Iterable[Probe], parameters: Mapping[str, Choice | Range]) -> set[str]:
     """The nodes that `NGINX_CHECK` among PROBES is asked of, in any instance."""
     return {
@@ -1612,6 +1672,7 @@ LIBRARY_RULES: tuple[Callable[[Catalog, Library, GoldenImages], Iterator[Finding
     _endpoints,
     _asked,
     _compared,
+    _traces,
 )
 
 

@@ -32,6 +32,12 @@ NOT_NORMAL = "its path is no absolute path in its normal form"
 SPARE = "/var/tmp"  # noqa: S108
 # A unit's file in a readable directory of the web node.
 UNIT = "/var/log/nginx/job.mount"
+UNREAD = (
+    ONE,
+    "traces",
+    "setup.0: file.write: its parameters have a text with more than 10000 combinations of"
+    " parameter values: they cannot all be read",
+)
 
 
 @pytest.fixture
@@ -439,12 +445,13 @@ def test_as_many_instances_as_can_be_checked_are_and_more_are_a_finding(catalog:
     assert found(catalog) == [said("setup.0", "file.write", nowhere())]
     edit_yaml(catalog, ONE, lambda d: d["parameters"]["second"].update(max=101))
     assert found(catalog) == [
+        UNREAD,
         said(
             "setup.0",
             "file.write",
             "its node and its path have more than 10000 combinations of parameter values:"
             " they cannot all be checked",
-        )
+        ),
     ]
 
 
@@ -457,7 +464,8 @@ def test_only_the_parameters_of_the_node_and_the_path_make_instances(catalog: Pa
         path="/etc/fixture-app/${section}.conf",
         content="${first} and ${second}",
     )
-    assert found(catalog) == []
+    # The content is another rule's to read.
+    assert found(catalog) == [UNREAD]
 
 
 @pytest.mark.parametrize(

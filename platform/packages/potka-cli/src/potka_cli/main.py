@@ -35,6 +35,7 @@ from potka_core.catalog.lint import EndpointView, Library, StepView, ToolView, l
 from potka_core.images import TABLE, load_table
 from potka_primitives import library as steps
 from potka_primitives.base import Primitive, Probe, Step
+from potka_primitives.traces import Kind, words
 from potka_tools.registry import FORBIDDEN, REGISTRY, Registry, RegistryError, Tool, load_registry
 from potka_tools.template import standalone
 from potka_tools.values import below, normalize
@@ -173,11 +174,25 @@ def _step_view(step: type[Step[Any]]) -> StepView:
     )
 
 
+# A word by which a model could tell a fault, by its kind, without the word.
+_TELLS: dict[Kind, str] = {
+    "platform_name": "a name of the platform",
+    "scenario_id": "what has the form of a scenario's ID",
+    "primitive_name": "a fault primitive's name",
+}
+
+
+def _tells(text: str) -> tuple[str, ...]:
+    kinds = {kind for kind, _ in words(text.encode("utf-8", errors="replace"))}
+    return tuple(said for kind, said in _TELLS.items() if kind in kinds)
+
+
 def step_views(primitives: Iterable[type[Step[Any]]], probes: Iterable[type[Step[Any]]]) -> Library:
     """Fault primitives and probes as the catalog lint sees them."""
     return Library(
         primitives={step.name: _step_view(step) for step in primitives},
         probes={step.name: _step_view(step) for step in probes},
+        tells=_tells,
     )
 
 
