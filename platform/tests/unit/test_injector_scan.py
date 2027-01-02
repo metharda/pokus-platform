@@ -14,9 +14,9 @@ from typing import Any
 import pytest
 from potka_core.catalog.base import ScenarioId
 from potka_core.images import load_table
+from potka_core.limits import Limit, Over
 from potka_incus.inside import Ended
 from potka_injector import scan as scans
-from potka_injector.phases import Limit, Over
 from potka_injector.scan import (
     ENVIRONMENTS,
     HANDED,

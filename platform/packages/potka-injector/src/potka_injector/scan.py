@@ -30,14 +30,13 @@ import time
 from collections.abc import Iterable, Sequence
 from typing import Final, Literal, NamedTuple
 
+from potka_core.limits import Limit
 from potka_primitives.base import Program
 from potka_primitives.context import Node
 from potka_primitives.errors import Refusal
 from potka_primitives.library import PRIMITIVES
 from potka_primitives.placing import AT_ONCE, homes
 from potka_primitives.trees import FIND, GONE
-
-from potka_injector.phases import Limit
 
 Kind = Literal["platform_name", "scenario_id", "primitive_name"]
 KINDS: Final[tuple[Kind, ...]] = ("platform_name", "scenario_id", "primitive_name")

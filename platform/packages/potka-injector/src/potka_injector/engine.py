@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from functools import partial
 from typing import Any, Final
 
+from potka_core.limits import Limit, Over
 from potka_core.restricted import Restricted
 from potka_core.service import now
 from potka_incus.client import Incus
@@ -43,7 +44,7 @@ from potka_primitives.errors import (
 )
 from potka_primitives.placing import LIMIT, led, survey
 
-from potka_injector.phases import PHASES, Cause, Failure, Limit, Outcome, Over, Phase
+from potka_injector.phases import PHASES, Cause, Failure, Outcome, Phase
 from potka_injector.requests import Asked
 from potka_injector.scan import KINDS, Kind, Match, Since, clock, histories, scan, set_back
 

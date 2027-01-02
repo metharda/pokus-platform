@@ -14,13 +14,14 @@ from typing import Any
 
 import pytest
 from potka_core.ids import new_id
+from potka_core.limits import Limit, Why
 from potka_core.restricted import Restricted
 from potka_incus.client import Incus
 from potka_incus.fake import FakeIncus
 from potka_incus.inside import Ended, Inside
 from potka_injector import scan
 from potka_injector.engine import CAUSES, SHOWN, Engine, file_system
-from potka_injector.phases import PHASES, Cause, Failure, Limit, Outcome, Phase
+from potka_injector.phases import PHASES, Failure, Outcome, Phase
 from potka_injector.requests import Asked
 from potka_primitives import errors
 from potka_primitives.context import Ran
@@ -288,7 +289,7 @@ class Looks(Limit):
         self.looks = [0]
         self.last = last
 
-    def over(self) -> Cause | None:
+    def over(self) -> Why | None:
         self.looks[0] += 1
         return "timeout" if self.looks[0] >= self.last else None
 
