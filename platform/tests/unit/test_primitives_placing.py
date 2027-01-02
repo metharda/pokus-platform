@@ -247,6 +247,13 @@ def test_a_name_that_is_no_text_refuses_the_node(where: str) -> None:
     refused(targets, "name_not_text")
 
 
+def test_a_user_s_name_that_is_no_text_refuses_nothing() -> None:
+    _, targets, within = lab()
+    within.write("/etc/passwd", b"x:x:1:1:Ren\xe9:/home/x:/bin/sh\n")
+    places = survey(targets, {"web": (SITE,)}).node("web").run_places
+    assert "/home/x/.config/systemd" in places
+
+
 def test_a_home_that_is_no_directory_refuses_nothing() -> None:
     _, targets, within = lab(users="x:x:9:9::/dev/null:/bin/false\n")
     within.mkdir("/dev")
