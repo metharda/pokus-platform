@@ -319,6 +319,22 @@ def test_a_service_gets_a_command_that_cannot_be_run_in_a_drop_in_file() -> None
     assert b"potka" not in written.content and b"break" not in written.content
 
 
+@pytest.mark.parametrize("leads", [True, False])
+def test_a_drop_in_directory_that_is_a_link_or_a_file_is_not_written_into(leads: bool) -> None:
+    fake, targets, table = lab()
+    within, directory = inside(fake, "web"), DROP_IN.rpartition("/")[0]
+    within.mkdir("/etc/systemd/system")
+    if leads:
+        within.link(directory, "/srv")
+    else:
+        within.write(directory, b"")
+    held = state(fake, "web")
+    with pytest.raises(SetupRefused) as elsewhere:
+        SystemdBreakUnit().ready(targets, broken())
+    refused(elsewhere.value, "path_refused")
+    assert state(fake, "web") == held and table.asked == []
+
+
 def test_the_command_s_program_is_one_that_is_not_in_the_target() -> None:
     fake, targets, table = lab()
     within = inside(fake, "web")

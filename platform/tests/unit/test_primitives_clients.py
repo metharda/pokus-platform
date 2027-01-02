@@ -238,6 +238,9 @@ def test_a_transfer_coding_nobody_knows_is_an_answer_or_a_broken_one(targets: Ta
         ("passed", {"status": 200, "bytes": len("body")}),
         ("failed", {"error": "broken"}),
     )
+    # Asked for the break, the probe says of the same answer the opposite.
+    opposite = {"passed": "failed", "failed": "passed"}[outcome]
+    assert ask(targets, "http_get", endpoint="coding", error="broken")[0] == opposite
 
 
 @pytest.mark.parametrize(("endpoint", "begun"), [("large", False), ("stream", True)])

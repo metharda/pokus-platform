@@ -147,7 +147,7 @@ class Verdict:
 LATE: Final = Verdict("failed", None, {"timed_out": 1})
 
 
-def _under[T](kind: type[PrimitiveError], node: Node, call: Callable[[], T]) -> T:
+def under[T](kind: type[PrimitiveError], node: Node, call: Callable[[], T]) -> T:
     """What CALL returns; a refusal raised below it becomes an error of KIND.
 
     The error is raised after the refusal is done with, and carries its
@@ -323,7 +323,7 @@ class Primitive[P: Params](Step[P]):
                     raise Refusal("tool_missing", program=program.name)
             self._suited(node, params)
 
-        _under(SetupRefused, node, suited)
+        under(SetupRefused, node, suited)
 
     def ready(self, targets: Targets, params: P) -> None:
         """Whether the node is in the state the fault starts from; just before `apply`.
@@ -334,7 +334,7 @@ class Primitive[P: Params](Step[P]):
             UnknownNode: The run has no node of the step's alias.
         """
         node = targets.node(params.node)
-        _under(SetupRefused, node, lambda: self._ready(node, params))
+        under(SetupRefused, node, lambda: self._ready(node, params))
 
     def apply(self, targets: Targets, params: P) -> Facts:
         """Make the fault.
@@ -349,7 +349,7 @@ class Primitive[P: Params](Step[P]):
             UnknownNode: The run has no node of the step's alias.
         """
         node = targets.node(params.node)
-        return _under(FaultFailed, node, lambda: self._facts(self._apply(node, params)))
+        return under(FaultFailed, node, lambda: self._facts(self._apply(node, params)))
 
 
 class Probe[P: Params](Step[P]):

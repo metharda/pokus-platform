@@ -93,7 +93,7 @@ COMMANDS = [tool for tool in REGISTRY.tools if tool.command is not None]
 
 
 def test_the_registry_holds_the_tools_a_run_needs_each_with_its_risk() -> None:
-    assert REGISTRY.version == 5
+    assert REGISTRY.version == 6
     assert len(REGISTRY.hash) == 64
     by_name = {tool.name: tool for tool in REGISTRY.tools}
     assert len(by_name) == len(REGISTRY.tools) == 41
@@ -113,10 +113,13 @@ def test_the_registry_holds_the_tools_a_run_needs_each_with_its_risk() -> None:
     # A tool's version rises, and the registry's with it, when what a model sees of the
     # tool or what the tool does changes: one tool's description has, once; what every
     # mutating tool asks a model to say of its call, once; once, what the four tools
-    # with a path do, now that the path their node resolves is held to their rule; and,
-    # once, what a patch may write, now that a listen takes no unix: address.
+    # with a path do, now that the path their node resolves is held to their rule; once,
+    # what a patch may write, now that a listen takes no unix: address; and, once, what
+    # the two tools on file systems show, now without the devices' names.
     assert {tool.name: tool.version for tool in REGISTRY.tools if tool.version != 1} == {
         "nginx_test_config": 2,
+        "check_disk_usage": 2,
+        "check_inodes": 2,
         **dict.fromkeys(MUTATING, 2),
         "read_file": 2,
         "list_dir": 2,
@@ -252,6 +255,28 @@ def test_a_program_reads_nothing_but_what_its_command_gives_it() -> None:
         "query_metrics": "^[0-9]{1,4}(s|m|h|d)$",
         "vacuum_journal": "^[0-9]{1,3}(m|h|d|w|y)$",
     }
+
+
+def test_no_command_shows_what_a_file_system_is_made_of() -> None:
+    # The name of a node's disk is the host's: it can hold the name of the storage pool, of
+    # the project and of the instance. So df is told its columns and none of them is the
+    # source, and no command is of a program that lists mounts or block devices.
+    written = [
+        said.argv
+        for tool in COMMANDS
+        for said in (tool.command, tool.post_check)
+        if said is not None
+    ]
+    columns = [
+        [str(part).removeprefix("--output=").split(",") for part in argv if "--output" in str(part)]
+        for argv in written
+        if argv[0] == "df"
+    ]
+    assert len(columns) == 4
+    assert all(len(said) == 1 and "target" in said[0] for said in columns)
+    assert all("source" not in said[0] for said in columns)
+    listing = {"mount", "findmnt", "lsblk", "blkid", "lvs", "pvs", "vgs", "dmsetup", "cat"}
+    assert listing.isdisjoint(argv[0] for argv in written)
 
 
 def test_a_path_a_tool_removes_lies_below_fixed_roots() -> None:

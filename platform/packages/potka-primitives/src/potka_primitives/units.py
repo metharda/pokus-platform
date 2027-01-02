@@ -250,11 +250,13 @@ class SystemdBreakUnit(Primitive[BreakParams]):
     """``systemd.break_unit``: give a service a command that cannot be run.
 
     The command replaces the service's own in a drop-in file. Nothing is
-    restarted: the service fails at its next start.
+    restarted: the service fails at its next start. A node where the unit's
+    drop-in directory is a link, or no directory, is refused: the file would
+    land elsewhere.
     """
 
     name = "systemd.break_unit"
-    version = 1
+    version = 2
     Params = BreakParams
     requires = Requires((SYSTEMCTL, MKDIR))
 
@@ -271,6 +273,8 @@ class SystemdBreakUnit(Primitive[BreakParams]):
 
     def _ready(self, node: Node, params: BreakParams) -> None:
         loaded(node, params.unit)
+        if node.kind(params.directory) not in (None, "directory"):
+            raise Refusal("path_refused")
         if node.exists(params.drop_in):
             raise Refusal("file_exists")
         if node.exists(params.program):

@@ -25,18 +25,21 @@ cancelled, the request ends and its connection is closed.
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import json
 from typing import Annotated, Any, Final, Literal, Self
 
 import httpx
+from potka_core import orchestrator
+from potka_core.bodies import Model
 from potka_core.canonical import canonical_json
-from potka_core.client import BASE_URL
-from potka_core.events import Event, event_json, new_event
+from potka_core.events import Event, new_event
 from potka_core.ids import Id
+from potka_core.orchestrator import JSON, STARTED
+from potka_core.orchestrator import MAX_ANSWER as MAX_ANSWER
+from potka_core.orchestrator import connected as connected
 from potka_tools.registry import Name
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
+from pydantic import Field, JsonValue, model_validator
 
 from potka_executor.errors import Failure
 from potka_executor.errors import Word as FailureWord
@@ -47,34 +50,14 @@ from potka_executor.sessions import ToolCallId
 
 SERVICE: Final = "exec"
 APPROVALS: Final = "/approval-requests"
-ARTIFACTS: Final = "/artifacts/"
-EVENTS: Final = "/events"
-JSON: Final = "application/json"
-BYTES: Final = "application/octet-stream"
-CLOUDEVENT: Final = "application/cloudevents+json"
-MAX_ANSWER: Final = 4096
-"""The most bytes of an answer that are read: each is a few dozen."""
 
 CALL: Final = "tool-call"
 FAILURE: Final = "failure"
-STARTED: Final = "started"
 
 NOTHING: Final = hashlib.sha256(b"").hexdigest()
 """The name of the artifact that holds no byte."""
 
 Answer = Literal["approved", "denied", "timeout"]
-
-
-class Model(BaseModel):
-    """A part of what is sent: no key it does not know, nothing converted, no input in an error."""
-
-    model_config = ConfigDict(
-        extra="forbid",
-        frozen=True,
-        strict=True,
-        allow_inf_nan=False,
-        hide_input_in_errors=True,
-    )
 
 
 class ApprovalRequest(Model):
@@ -184,23 +167,6 @@ def started_event(boot: str, fault: Fault | None = None) -> Event:
     return new_event(SERVICE, STARTED, data.model_dump(mode="json"))
 
 
-def connected(path: str, timeout_s: float) -> httpx.AsyncClient:
-    """A client of the orchestrator's socket for services at PATH.
-
-    Its connections have no limit of their own. A run has one call at a
-    time, and a call asks one thing at a time, so there are no more of
-    them than runs; an approval that is held for hours then keeps no
-    artifact and no event of another run waiting for a connection.
-    """
-    limits = httpx.Limits(max_connections=None, max_keepalive_connections=16)
-    return httpx.AsyncClient(
-        transport=httpx.AsyncHTTPTransport(uds=path, trust_env=False, limits=limits),
-        base_url=BASE_URL,
-        timeout=timeout_s,
-        trust_env=False,
-    )
-
-
 def _decided(answer: tuple[int, bytes] | None) -> Answer | None:
     """The decision in ANSWER, when it is exactly one."""
     if answer is None or answer[0] != httpx.codes.OK:
@@ -222,51 +188,8 @@ def _decided(answer: tuple[int, bytes] | None) -> Answer | None:
     return None
 
 
-class Orchestrator:
+class Orchestrator(orchestrator.Orchestrator):
     """The executor's client of the orchestrator."""
-
-    def __init__(self, client: httpx.AsyncClient, timeout_s: float) -> None:
-        """Ask through CLIENT.
-
-        Args:
-            client: A client of the orchestrator's socket for services.
-            timeout_s: The seconds the orchestrator has to take an
-                artifact or an event.
-        """
-        self._client: Final = client
-        self._timeout_s: Final = timeout_s
-
-    async def _ask(
-        self, method: str, path: str, body: bytes, kind: str, within: float
-    ) -> tuple[int, bytes] | None:
-        """One request, once: its status and its body, or None when there is no whole answer.
-
-        The answer must be whole WITHIN seconds of the asking, and no
-        larger than `MAX_ANSWER`. A redirect is not followed.
-        """
-        headers = {"content-type": kind, "accept-encoding": "identity"}
-        try:
-            async with (
-                asyncio.timeout(within),
-                self._client.stream(
-                    method,
-                    path,
-                    content=body,
-                    headers=headers,
-                    timeout=within,
-                    follow_redirects=False,
-                ) as response,
-            ):
-                if "content-encoding" in response.headers:
-                    return None
-                taken = bytearray()
-                async for block in response.aiter_raw():
-                    taken += block
-                    if len(taken) > MAX_ANSWER:
-                        return None
-                return response.status_code, bytes(taken)
-        except (httpx.HTTPError, httpx.InvalidURL, httpx.StreamError, TimeoutError, OSError):
-            return None
 
     async def approval(self, request: ApprovalRequest, wait_s: float) -> Answer:
         """Ask for REQUEST's approval and wait for its decision.
@@ -299,9 +222,8 @@ class Orchestrator:
             Failure: ``artifact_unavailable``: any answer but that it was
                 taken or was there already.
         """
-        name = hashlib.sha256(content).hexdigest()
-        answer = await self._ask("PUT", ARTIFACTS + name, content, BYTES, self._timeout_s)
-        if answer is None or answer[0] not in (httpx.codes.CREATED, httpx.codes.OK):
+        name = await self.kept(content)
+        if name is None:
             raise Failure("artifact_unavailable")
         return name
 
@@ -311,6 +233,5 @@ class Orchestrator:
         Raises:
             Failure: ``events_unavailable``: any answer but that it was taken.
         """
-        answer = await self._ask("POST", EVENTS, event_json(event), CLOUDEVENT, self._timeout_s)
-        if answer is None or answer[0] != httpx.codes.ACCEPTED:
+        if not await self.took(event):
             raise Failure("events_unavailable")

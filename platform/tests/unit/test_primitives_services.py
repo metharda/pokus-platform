@@ -116,7 +116,7 @@ def test_the_library_has_all_sixteen_faults_and_no_other() -> None:
         "redis.stop",
     }
     later = {name: step.version for name, step in library.PRIMITIVES.items() if step.version != 1}
-    assert later == dict.fromkeys(sorted(lint.WRITERS), 2)
+    assert later == dict.fromkeys((*lint.WRITERS, "systemd.break_unit"), 2)
 
 
 def netem(**more: Any) -> Any:

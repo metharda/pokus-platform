@@ -19,6 +19,9 @@ between is not noticed. The two probes compare a tree with the one that was
 captured. They read a file only when its entry is as it was, so they read no
 more than was captured. A tree that has grown past what a listing may hold
 differs, and a probe says so.
+
+Each look goes by the path. A directory above it that becomes a link between two
+looks of one probe is followed, and that is not noticed either.
 """
 
 from __future__ import annotations
@@ -67,8 +70,11 @@ _ENTRY: Final = re.compile(
 )
 _KINDS: Final = r"%y\0"
 # What ``find`` says, with status 1, of entries that are not there: gone when it came to
-# them, or below what is no directory.
-GONE: Final = re.compile(rb"(?:[^\n]*: (?:No such file or directory|Not a directory)\.?\n)+")
+# them, or below what is no directory. A name that is no absolute path is none of them: so
+# it says that there is no program to run.
+GONE: Final = re.compile(
+    rb"(?:[^\n:]*: [\"']?/[^\n]*: (?:No such file or directory|Not a directory)\.?\n)+"
+)
 
 
 @dataclass(frozen=True)

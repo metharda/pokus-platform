@@ -10,7 +10,7 @@ last_verified: {date: null, rc: null, by: null}
 
 # The tools a model may call
 
-Version 5 of the tool registry, content hash `605c9b4198fb7977046537d8446a3a93e9881e1f29c41516cf4be911d0cc9e7e`.
+Version 6 of the tool registry, content hash `7256f8bba745b9a66f00afdbc67063cf287b8cb3159754abc57f71f14b008a6c`.
 
 A tool runs one command, element by element as its entry writes it and never through a shell, or is carried out by a handler of the executing service. Some tools run a second command afterwards, which shows what the first one did. In a command, a name in braces is the argument of that name, and an element written as `{"literal": ...}` is taken as it is, braces and all.
 
@@ -22,8 +22,8 @@ A call's arguments are checked against the rules below and against the run's nod
 
 Show how full each file system of a node is.
 
-- Risk: read. Version of the entry: 1.
-- Runs in the node: `["df", "--human-readable", "--output=source,fstype,size,used,avail,pcent,target"]`. Ended after 15 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
+- Risk: read. Version of the entry: 2.
+- Runs in the node: `["df", "--human-readable", "--output=fstype,size,used,avail,pcent,target"]`. Ended after 15 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
 
 | Argument | Type | Required | Rule | Description |
 | --- | --- | --- | --- | --- |
@@ -33,8 +33,8 @@ Show how full each file system of a node is.
 
 Show how many inodes each file system of a node has used and has left.
 
-- Risk: read. Version of the entry: 1.
-- Runs in the node: `["df", "--output=source,fstype,itotal,iused,iavail,ipcent,target"]`. Ended after 15 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
+- Risk: read. Version of the entry: 2.
+- Runs in the node: `["df", "--output=fstype,itotal,iused,iavail,ipcent,target"]`. Ended after 15 s and killed 5 s later; at most 16384 bytes of each output stream are given back.
 
 | Argument | Type | Required | Rule | Description |
 | --- | --- | --- | --- | --- |

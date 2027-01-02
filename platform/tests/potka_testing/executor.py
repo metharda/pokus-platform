@@ -74,14 +74,16 @@ PASSWORD = "a-password-of-the-tests"  # noqa: S105 (of a role that exists in no 
 HARNESS = """
 import importlib, sys
 from pathlib import Path
-import potka_core.endpoints, potka_core.principals, potka_core.server, potka_db.connection
+import potka_core.endpoints, potka_core.principals, potka_core.server
 host = Path(sys.argv[1])
-if len(sys.argv) > 2:
-    potka_core.server.GRACE_SECONDS = float(sys.argv[2])
+if len(sys.argv) > 3:
+    potka_core.server.GRACE_SECONDS = float(sys.argv[3])
 potka_core.principals.PATH = host / "principals.json"
 potka_core.endpoints.PATH = host / "endpoints.toml"
-potka_db.connection.PASSWORD_DIR = host / "postgres"
-sys.exit(importlib.import_module("potka_executor.main").main())
+if sys.argv[2] == "potka_executor":
+    import potka_db.connection
+    potka_db.connection.PASSWORD_DIR = host / "postgres"
+sys.exit(importlib.import_module(sys.argv[2] + ".main").main())
 """
 
 
@@ -90,19 +92,19 @@ def allowlists() -> dict[str, Allowlist]:
     return {sock.name: allowlist(PRINCIPALS, sock) for sock in PRINCIPALS.sockets_of(SERVICE)}
 
 
-def asking(app: ASGIApp, name: str, peer: Peer) -> httpx.AsyncClient:
+def asking(app: ASGIApp, name: str, peer: Peer, *, raises: bool = False) -> httpx.AsyncClient:
     """A client of APP whose requests come as a service's protocol gives them.
 
     Each request is on the socket NAME and from PEER. An error of the
-    application is answered as the application answers it, not raised
-    here.
+    application is answered as the application answers it, and raised here
+    only when it RAISES; the server would log one that leaves it.
     """
 
     async def asked(scope: Scope, receive: Receive, send: Send) -> None:
         extensions = {**(scope.get("extensions") or {}), PEER: (name, peer)}
         await app({**scope, "extensions": extensions}, receive, send)
 
-    transport = httpx.ASGITransport(app=asked, raise_app_exceptions=False)
+    transport = httpx.ASGITransport(app=asked, raise_app_exceptions=raises)
     return httpx.AsyncClient(transport=transport, base_url=BASE_URL)
 
 
@@ -303,15 +305,16 @@ def host_files(
     opa_url: str = "http://127.0.0.1:8181",
     database: Database | None = None,
     socket_dir: str | None = None,
+    account: str = "potka-exec",
 ) -> None:
-    """Write into DIRECTORY what the executor reads of a host beside ``principals.json``.
+    """Write into DIRECTORY what a service reads of a host beside ``principals.json``.
 
     ``endpoints.toml`` is the fixture's with the policy engine at OPA_URL,
     the certificates in DIRECTORY, and, with DATABASE, that database
     through the socket directory SOCKET_DIR
     (`potka_testing.postgres.socket_directory`), which must then be given.
-    The executor's database password and its Incus certificate are written
-    beside it.
+    The executor's database password and the Incus certificate of ACCOUNT
+    are written beside it.
     """
     text = (FIXTURES / "endpoints.toml").read_text(encoding="utf-8")
     changes = {
@@ -330,18 +333,21 @@ def host_files(
     (directory / "endpoints.toml").write_text(text, encoding="utf-8")
     (directory / "postgres").mkdir()
     (directory / "postgres" / "potka_exec").write_text(password + "\n", encoding="utf-8")
-    certificate(directory / "incus" / "potka-exec")
+    certificate(directory / "incus" / account)
 
 
 def principals_file(
-    directory: Path, orchestrator: str | None = None, config: Path | None = None
+    directory: Path,
+    orchestrator: str | None = None,
+    config: Path | None = None,
+    service: str = SERVICE,
 ) -> dict[str, str]:
-    """Write ``principals.json`` into DIRECTORY; where the executor's two sockets then are.
+    """Write ``principals.json`` into DIRECTORY; where SERVICE's sockets then are.
 
-    The fixture's file, with the executor's sockets in DIRECTORY, the
+    The fixture's file, with the service's sockets in DIRECTORY, the
     orchestrator's socket for services at ORCHESTRATOR when it is given,
-    the executor's settings in the file CONFIG when it is given, and this
-    process admitted on the executor's ``api`` socket in the
+    the service's settings in the file CONFIG when it is given, and this
+    process admitted on the service's ``api`` socket in the
     orchestrator's place: as root where the test is root, by its UID
     otherwise.
     """
@@ -350,11 +356,11 @@ def principals_file(
     for entry in data["services"]:
         if entry["name"] == "orch" and not root:
             entry["uid"] = os.getuid()
-        if entry["name"] == SERVICE and config is not None:
+        if entry["name"] == service and config is not None:
             entry["config"] = str(config)
     paths: dict[str, str] = {}
     for sock in data["sockets"]:
-        if sock["service"] == SERVICE:
+        if sock["service"] == service:
             sock["path"] = paths[sock["name"]] = str(directory / f"{sock['name']}.sock")
             sock["clients"]["root"] = root and sock["name"] == "api"
         if orchestrator is not None and (sock["service"], sock["name"]) == ("orch", "svc"):
@@ -365,15 +371,18 @@ def principals_file(
 
 @contextlib.asynccontextmanager
 async def process(
-    host: Path, paths: Mapping[str, str], grace: float | None = None
+    host: Path,
+    paths: Mapping[str, str],
+    grace: float | None = None,
+    module: str = "potka_executor",
 ) -> AsyncIterator[list[str]]:
-    """The executor's entry point as a process, with the sockets at PATHS handed over.
+    """The entry point of MODULE, a service's package, as a process.
 
-    It reads the host's files from HOST. It is stopped with SIGTERM when
-    the block ends, and must then end with status 0; the list that is
-    given holds, after the block, the messages it logged. With GRACE,
-    its server waits that many seconds for the requests in flight at
-    its stop, not its own thirty.
+    The sockets at PATHS are handed over, and it reads the host's files
+    from HOST. It is stopped with SIGTERM when the block ends, and must
+    then end with status 0; the list that is given holds, after the
+    block, the messages it logged. With GRACE, its server waits that many
+    seconds for the requests in flight at its stop, not its own thirty.
     """
     listeners = []
     for path in paths.values():
@@ -396,6 +405,7 @@ async def process(
         "-c",
         HARNESS,
         str(host),
+        module,
         *([] if grace is None else [str(grace)]),
         env=env,
         preexec_fn=hand_over,
@@ -412,10 +422,10 @@ async def process(
                 with contextlib.suppress(httpx.TransportError):
                     if (await probing.get("/healthz")).status_code == 200:
                         break
-                assert started.returncode is None, "the executor ended before it served"
+                assert started.returncode is None, "the service ended before it served"
                 await asyncio.sleep(0.1)
             else:
-                raise AssertionError("the executor did not start")
+                raise AssertionError("the service did not start")
         yield logged
     finally:
         if started.returncode is None:

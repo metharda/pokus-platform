@@ -284,9 +284,9 @@ Start, stop, restart, disable or mask a unit.
 
 Give a service a command that cannot be run.
 
-The command replaces the service's own in a drop-in file. Nothing is restarted: the service fails at its next start.
+The command replaces the service's own in a drop-in file. Nothing is restarted: the service fails at its next start. A node where the unit's drop-in directory is a link, or no directory, is refused: the file would land elsewhere.
 
-- Version: 1.
+- Version: 2.
 - Runs in the node: `systemctl` (systemd), `mkdir` (coreutils).
 
 | Parameter | Type | Required | Rule | Description |

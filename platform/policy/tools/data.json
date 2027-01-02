@@ -16,13 +16,13 @@
     "applicable_categories": [],
     "mutating": false,
     "risk": "read",
-    "version": 1
+    "version": 2
   },
   "check_inodes": {
     "applicable_categories": [],
     "mutating": false,
     "risk": "read",
-    "version": 1
+    "version": 2
   },
   "check_memory": {
     "applicable_categories": [],

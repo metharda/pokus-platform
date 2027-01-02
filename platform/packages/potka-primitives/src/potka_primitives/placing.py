@@ -18,19 +18,20 @@ agent patches there would be run as a command.
 The places are those of `potka_core.places`, and the two directories in
 which systemd reads a user's units in the home of every user of the node's
 ``/etc/passwd``. What a link leads to is a place too, and the links inside
-it are followed in turn, until no new one is found.
+it are followed in turn, until no new one is found. Only symbolic links are:
+a hard link of a file, or a directory mounted in two places, is not told.
 """
 
 from __future__ import annotations
 
 import posixpath
 import re
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Final
 
 from potka_core.places import COMMAND_PLACES, SYSTEMD_DIRECTORIES
 
-from potka_primitives.base import Program
+from potka_primitives.base import Program, under
 from potka_primitives.context import Node, Targets
 from potka_primitives.errors import Refusal
 from potka_primitives.files import REALPATH
@@ -47,7 +48,7 @@ MOST_OF_USERS: Final = 1024 * 1024
 LIMIT: Final = 10
 # How many paths one command is given.
 AT_ONCE: Final = 500
-_USER: Final = re.compile(r"(?:[^:\n]*:){5}(/[^:\n]*):[^:\n]*")
+_USER: Final = re.compile(rb"(?:[^:\n]*:){5}(/[^:\n]*):[^:\n]*")
 
 
 def _text(node: Node, said: bytes) -> str:
@@ -66,16 +67,23 @@ def _paths(node: Node, said: bytes, program: str) -> list[str]:
     return found
 
 
-def _led(node: Node, paths: Sequence[str]) -> list[str]:
-    """Where each of PATHS leads, one that is not there as far as it goes."""
+def led(node: Node, paths: Sequence[str]) -> list[str]:
+    """Where each of PATHS leads in the node, one that is not there as far as it goes.
+
+    Raises:
+        Refusal: ``name_not_text``: where one leads is no UTF-8.
+            ``command_failed``, ``unexpected_output``, ``timed_out`` or
+            ``tool_missing``: it was not learnt.
+        TargetFailure: Incus did not do what was asked.
+    """
     found: list[str] = []
     for at in range(0, len(paths), AT_ONCE):
         some = paths[at : at + AT_ONCE]
         ran = node.run(["realpath", "-m", "--zero", "--", *some], limit=LIMIT).expect(0)
-        led = _paths(node, ran.stdout, "realpath")
-        if len(led) != len(some):
+        ends = _paths(node, ran.stdout, "realpath")
+        if len(ends) != len(some):
             raise Refusal("unexpected_output", alias=node.alias, program="realpath", status=0)
-        found += led
+        found += ends
     return found
 
 
@@ -91,14 +99,21 @@ def _links(node: Node, places: Sequence[str]) -> list[str]:
     return found
 
 
-def _homes(node: Node) -> list[str]:
-    """The home of every user of the node, and root's."""
+def homes(node: Node) -> list[str]:
+    """The home of every user of the node, and root's.
+
+    Raises:
+        Refusal: ``file_not_found`` or ``unexpected_output``: the node has no
+            ``/etc/passwd`` that could be read. ``name_not_text``.
+        TargetFailure: Incus did not give it.
+    """
     content = node.read(USERS, most=MOST_OF_USERS + 1).content
     if len(content) > MOST_OF_USERS:
         raise Refusal("unexpected_output", alias=node.alias)
-    lines = re.findall(r"[^\n]+", _text(node, content))
-    homes = [found[1] for found in map(_USER.fullmatch, lines) if found is not None]
-    return ["/root", *(posixpath.normpath("/" + home.lstrip("/")) for home in homes)]
+    users = [_USER.fullmatch(line) for line in content.split(b"\n")]
+    # Only the home has to be text: a user's own name may be written in any way.
+    found = [_text(node, user[1]) for user in users if user is not None]
+    return ["/root", *(posixpath.normpath("/" + home.lstrip("/")) for home in found)]
 
 
 def _in(path: str, places: Collection[str]) -> bool:
@@ -106,11 +121,11 @@ def _in(path: str, places: Collection[str]) -> bool:
 
 
 def _surveyed(node: Node, patchable: Sequence[str]) -> Node:
-    homes = [posixpath.join(home, units) for home in _homes(node) for units in UNITS_IN_A_HOME]
-    written = tuple(dict.fromkeys((*COMMAND_PLACES, *SYSTEMD_DIRECTORIES, *homes)))
+    of_users = [posixpath.join(home, units) for home in homes(node) for units in UNITS_IN_A_HOME]
+    written = tuple(dict.fromkeys((*COMMAND_PLACES, *SYSTEMD_DIRECTORIES, *of_users)))
     declared = (*node.writable, *patchable)
-    led = _led(node, (*declared, *written))
-    paths, found = led[: len(declared)], tuple(dict.fromkeys(led[len(declared) :]))
+    ends_at = led(node, (*declared, *written))
+    paths, found = ends_at[: len(declared)], tuple(dict.fromkeys(ends_at[len(declared) :]))
     ends = {*patchable, *paths[len(node.writable) :]}
     run: set[str] = set()
     while found:
@@ -118,7 +133,7 @@ def _surveyed(node: Node, patchable: Sequence[str]) -> Node:
         if any(below(place, end) or below(end, place) for place in found for end in ends):
             raise Refusal("patch_would_be_run", alias=node.alias)
         looked = run | set(found)
-        links = _led(node, _links(node, found))
+        links = led(node, _links(node, found))
         # Below a place whose links were asked for there is none that is new.
         found = tuple(one for one in dict.fromkeys(links) if not _in(one, looked))
         run = looked | set(links)
@@ -127,7 +142,11 @@ def _surveyed(node: Node, patchable: Sequence[str]) -> Node:
     )
 
 
-def survey(targets: Targets, patchable: Mapping[str, Sequence[str]]) -> Targets:
+def survey(
+    targets: Targets,
+    patchable: Mapping[str, Sequence[str]],
+    before: Callable[[], object] = lambda: None,
+) -> Targets:
     """The same nodes, each with what its declared paths and command places lead to.
 
     Only reading commands run, and nothing is changed.
@@ -136,9 +155,11 @@ def survey(targets: Targets, patchable: Mapping[str, Sequence[str]]) -> Targets:
         targets: The run's nodes, with the paths a fault may write.
         patchable: By a node's alias, the paths a tool may patch there; a
             node without an entry has none.
+        before: Called before each node is asked; what it raises ends the
+            survey.
 
     Raises:
-        Refusal: ``patch_would_be_run``: see the module's first lines.
+        Refusal: With the node's alias. ``patch_would_be_run``: see the module's first lines.
             ``file_not_found``: the node has no ``/etc/passwd``.
             ``name_not_text``: a home, or a link or where one leads, is no
             UTF-8.
@@ -149,4 +170,9 @@ def survey(targets: Targets, patchable: Mapping[str, Sequence[str]]) -> Targets:
     """
     for alias in patchable:
         targets.node(alias)
-    return targets.each(lambda node: _surveyed(node, patchable.get(node.alias, ())))
+
+    def one(node: Node) -> Node:
+        before()
+        return under(Refusal, node, lambda: _surveyed(node, patchable.get(node.alias, ())))
+
+    return targets.each(one)
