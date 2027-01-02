@@ -1,10 +1,19 @@
 [project]
 name = "potka-verifier"
 version = "0.0.0"
-description = "The verifier of the Pokus Platform (not implemented yet)."
+description = "The verifier of the Pokus Platform."
 license = "Apache-2.0"
 requires-python = "==3.12.*"
-dependencies = ["potka-core"]
+dependencies = [
+  "fastapi==0.162.0",
+  "httpx==0.28.1",
+  "potka-core",
+  "potka-db",
+  "potka-incus",
+  "potka-primitives",
+  "pydantic==2.14.2",
+  "sqlalchemy==2.1.8",
+]
 
 [project.scripts]
 potka-verify = "potka_verifier.main:main"
