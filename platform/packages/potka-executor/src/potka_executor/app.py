@@ -43,7 +43,6 @@ event that would count it as lost.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -52,8 +51,11 @@ from typing import Any, Final, Literal
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from potka_core import bodies
 from potka_core.ids import new_id
 from potka_core.logging import log_context
+from potka_core.service import BROKEN, NOT_ALLOWED, NOT_FOUND, answers, said
+from potka_core.service import Probe as Probe
 from potka_tools.registry import FORBIDDEN, Registry
 from pydantic import Field, JsonValue
 
@@ -79,12 +81,6 @@ from potka_executor.settings import BODY_LIMIT
 log = logging.getLogger("potka.exec.app")
 
 LIST_NODES: Final = "list_nodes"
-NOT_FOUND: Final = "not_found"
-NOT_ALLOWED: Final = "method_not_allowed"
-BROKEN: Final = "internal_error"
-"""What is answered, with 500, when the executor itself broke."""
-MOST_DIGITS: Final = 20
-"""The most digits a stated length is read with."""
 
 NotReady = Literal[
     "bundle_unreadable",
@@ -97,9 +93,6 @@ NotReady = Literal[
 """Why the service is not ready."""
 Probed = Literal["policy_unavailable", "database_unavailable", "incus_unavailable"]
 """What a probe of the service's readiness finds missing."""
-Probe = Callable[[], object]
-"""A question to something the executor needs, asked in a thread: it
-returns when that answers as it should, and raises otherwise."""
 
 
 class AgentCall(Model):
@@ -127,18 +120,6 @@ class OrchestratorCall(Model):
     tool_call_id: ToolCallId
 
 
-def _once(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """An object of PAIRS, when no key is given twice."""
-    made = dict(pairs)
-    if len(made) != len(pairs):
-        raise ValueError("a key twice")
-    return made
-
-
-def _no_number(text: str) -> Any:
-    raise ValueError("not a JSON number")
-
-
 def read[M: Model](model: type[M], body: bytes) -> M:
     """BODY as MODEL.
 
@@ -148,26 +129,10 @@ def read[M: Model](model: type[M], body: bytes) -> M:
             The refusal carries nothing of the body, neither as its
             cause nor as its context.
     """
-    made: M | None = None
-    try:
-        json.loads(body, object_pairs_hook=_once, parse_constant=_no_number)
-        made = model.model_validate_json(body, strict=True)
-    except (ValueError, RecursionError):
-        # No JSON, JSON nested deeper than it can be read, or not the model's: the errors
-        # hold what was sent, a token too, and go no further.
-        made = None
+    made = bodies.read(model, body)
     if made is None:
         raise Refused("bad_request")
     return made
-
-
-def _answers(probe: Probe) -> str | None:
-    """None when PROBE's side answers as it should; else the kind of the error it ended with."""
-    try:
-        probe()
-    except Exception as error:  # whatever a probe ends with says: not ready
-        return type(error).__name__
-    return None
 
 
 def _seen(task: asyncio.Future[Result]) -> None:
@@ -325,7 +290,7 @@ class Executor:
             changed = True
         if changed:
             return "bundle_changed", None
-        asked = [asyncio.to_thread(_answers, probe) for probe in self._probes.values()]
+        asked = [asyncio.to_thread(answers, probe) for probe in self._probes.values()]
         for word, error in zip(self._probes, await asyncio.gather(*asked), strict=True):
             if error is not None:
                 return word, error
@@ -449,22 +414,10 @@ async def _body(request: Request) -> bytes:
         Refused: ``bad_request``: the body is larger, is said to be, or
             did not come whole.
     """
-    stated = request.headers.get("content-length", "0")
-    taken = bytearray()
-    # A length of more digits than any size has is none: it is not made a number.
-    whole = stated.isascii() and stated.isdigit() and len(stated) <= MOST_DIGITS
-    whole = whole and int(stated) <= BODY_LIMIT
-    more = whole
-    while more:
-        message = await request.receive()
-        # Anything but a piece of the body says that the caller went away.
-        whole = message["type"] == "http.request"
-        taken += message.get("body", b"") if whole else b""
-        whole = whole and len(taken) <= BODY_LIMIT
-        more = whole and bool(message.get("more_body", False))
-    if not whole:
+    body = await bodies.taken(request, BODY_LIMIT)
+    if body is None:
         raise Refused("bad_request")
-    return bytes(taken)
+    return body
 
 
 def _own(request: Request, error: Exception) -> Response:
@@ -472,15 +425,6 @@ def _own(request: Request, error: Exception) -> Response:
     if isinstance(error, Refused | Failure):
         return JSONResponse(error.body(), status_code=error.status)
     return JSONResponse({"detail": BROKEN}, status_code=500)
-
-
-def _said(detail: str, status: int) -> Callable[[Request, Exception], Response]:
-    """An answer of STATUS with the executor's own word, whatever the error holds."""
-
-    def answer(request: Request, error: Exception) -> Response:
-        return JSONResponse({"detail": detail}, status_code=status)
-
-    return answer
 
 
 def application(executor: Executor, caller: Caller) -> FastAPI:
@@ -501,10 +445,10 @@ def application(executor: Executor, caller: Caller) -> FastAPI:
     app.add_exception_handler(Failure, _own)
     # No route here leaves a request to FastAPI to read; were one to, its refusal would
     # repeat what was sent.
-    app.add_exception_handler(RequestValidationError, _said("bad_request", 422))
-    app.add_exception_handler(404, _said(NOT_FOUND, 404))
-    app.add_exception_handler(405, _said(NOT_ALLOWED, 405))
-    app.add_exception_handler(Exception, _said(BROKEN, 500))
+    app.add_exception_handler(RequestValidationError, said("bad_request", 422))
+    app.add_exception_handler(404, said(NOT_FOUND, 404))
+    app.add_exception_handler(405, said(NOT_ALLOWED, 405))
+    app.add_exception_handler(Exception, said(BROKEN, 500))
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
