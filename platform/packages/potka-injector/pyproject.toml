@@ -1,10 +1,17 @@
 [project]
 name = "potka-injector"
 version = "0.0.0"
-description = "The injector of the Pokus Platform (not implemented yet)."
+description = "The injector of the Pokus Platform."
 license = "Apache-2.0"
 requires-python = "==3.12.*"
-dependencies = ["potka-core"]
+dependencies = [
+  "fastapi==0.162.0",
+  "httpx==0.28.1",
+  "potka-core",
+  "potka-incus",
+  "potka-primitives",
+  "pydantic==2.14.2",
+]
 
 [project.scripts]
 potka-inject = "potka_injector.main:main"

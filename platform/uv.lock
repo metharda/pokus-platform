@@ -748,11 +748,23 @@ name = "potka-injector"
 version = "0.0.0"
 source = { editable = "packages/potka-injector" }
 dependencies = [
+    { name = "fastapi" },
+    { name = "httpx" },
     { name = "potka-core" },
+    { name = "potka-incus" },
+    { name = "potka-primitives" },
+    { name = "pydantic" },
 ]
 
 [package.metadata]
-requires-dist = [{ name = "potka-core", editable = "packages/potka-core" }]
+requires-dist = [
+    { name = "fastapi", specifier = "==0.162.0" },
+    { name = "httpx", specifier = "==0.28.1" },
+    { name = "potka-core", editable = "packages/potka-core" },
+    { name = "potka-incus", editable = "packages/potka-incus" },
+    { name = "potka-primitives", editable = "packages/potka-primitives" },
+    { name = "pydantic", specifier = "==2.14.2" },
+]
 
 [[package]]
 name = "potka-orchestrator"

@@ -33,6 +33,7 @@ class Disk:
         mounts: Directories that lie on another file system, each with its mount point.
         full: The end of the names of the kept outputs that say the disk is
             full: ``enospc``, or ``edquot`` where a quota ends it.
+        file_system: The type of its root file system.
     """
 
     within: Inside
@@ -40,6 +41,7 @@ class Disk:
     taken: int = 100_000
     mounts: dict[str, str] = field(default_factory=dict)
     full: str = "enospc"
+    file_system: str = "ext4"
 
     def __post_init__(self) -> None:
         """Let this object end the node's disk commands."""
@@ -57,6 +59,8 @@ class Disk:
             ):
                 mount = self.mounts.get(target.removeprefix("--target="), "/")
                 return Ended(0, f"{mount}\n".encode())
+            case ("findmnt", "--noheadings", "--output", "FSTYPE", "--target=/"):
+                return Ended(0, f"{self.file_system}\n".encode())
             case ("fallocate", length, "--", path) if length.startswith("--length="):
                 error = within.allocate(path, int(length.removeprefix("--length=")))
                 return Ended(0) if error is None else output(f"fallocate-{self.full}").ended()
