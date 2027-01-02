@@ -192,8 +192,8 @@ def test_the_service_answers_only_its_clients_and_stops_cleanly(
 ) -> None:
     if how == "potka-agent" and ROOT:
         pytest.skip("the agent's sockets admit only the agent's UID, which root cannot be")
-    if service == "exec":
-        host_files(tmp_path)
+    if service in ("exec", "inject"):
+        host_files(tmp_path, account=f"potka-{service}")
     proc, paths = start(service, principals_for(tmp_path, admitted, how))
     try:
         answers = {}
