@@ -19,18 +19,11 @@ from typing import Annotated, Any, Literal
 
 from potka_core.bodies import Model
 from potka_core.canonical import canonical_json
-from potka_incus.client import NAME_RE
 from potka_primitives.base import Params, Primitive
 from potka_primitives.errors import UnknownName
 from potka_primitives.library import primitive
-from potka_primitives.values import Alias
+from potka_primitives.values import Alias, Instance
 from pydantic import AfterValidator, Field, JsonValue, model_validator
-
-
-def _instance(value: str) -> str:
-    if NAME_RE.fullmatch(value) is None:
-        raise ValueError("not an instance's name")
-    return value
 
 
 def _path(value: str) -> str:
@@ -47,7 +40,7 @@ Path = Annotated[str, AfterValidator(_path)]
 class Node(Model):
     """A node of the run: its instance, and the paths that matter to a fault."""
 
-    instance: Annotated[str, AfterValidator(_instance)]
+    instance: Instance
     """The instance behind the alias."""
     kind: Literal["container", "virtual-machine"]
     """What kind of instance it is."""

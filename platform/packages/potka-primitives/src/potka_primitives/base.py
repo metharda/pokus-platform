@@ -37,7 +37,7 @@ from typing import Any, ClassVar, Final, Literal
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
-from potka_primitives.context import NO_COMMAND, Node, Targets
+from potka_primitives.context import KILL_AFTER, NO_COMMAND, PROBE_LIMIT, UNTIL_LOST, Node, Targets
 from potka_primitives.errors import (
     REASONS,
     FaultFailed,
@@ -283,7 +283,7 @@ class Step[P: Params]:
 # The calls that are the base classes' own, by the class that has them.
 _SEALED: Final = (
     ("Primitive", ("check", "ready", "apply", "parameters", "_facts")),
-    ("Probe", ("run", "parameters", "_facts")),
+    ("Probe", ("run", "asks", "parameters", "_facts")),
 )
 
 
@@ -370,10 +370,12 @@ class Probe[P: Params](Step[P]):
             measured. Two steps that differ in no other ask a target the
             same: the same requests and commands reach it.
         asks_target: Whether anything of the probe reaches the target.
+        commands: The most commands it runs in a node, for `longest`.
     """
 
     expects: ClassVar[frozenset[str]] = frozenset()
     asks_target: ClassVar[bool] = True
+    commands: ClassVar[int] = 1
 
     def endpoints(self, params: P) -> tuple[Asked, ...]:
         """The endpoints of the step's node that the probe asks with these parameters."""
@@ -382,6 +384,30 @@ class Probe[P: Params](Step[P]):
     def compared(self, params: P) -> tuple[str, ...]:
         """The paths of the step's node that the probe compares with what lay there before."""
         return ()
+
+    def longest(self, params: P) -> int:
+        """The seconds its commands take in all when each of them has to be ended."""
+        return self.commands * (PROBE_LIMIT + KILL_AFTER)
+
+    def until_lost(self) -> int:
+        """The seconds it takes beside that where the node runs no command any more.
+
+        What is found then is ``failed``, so that it takes them once.
+        """
+        return UNTIL_LOST if self.commands else 0
+
+    def asks(self, params: P) -> str | None:
+        """What the probe asks of the target with these parameters.
+
+        Returns:
+            A text that is the same for two probes that ask the same,
+            whatever they expect; None when nothing of the probe reaches
+            the target.
+        """
+        if not self.asks_target:
+            return None
+        asked = params.model_dump(mode="json", exclude=set(self.expects))
+        return json.dumps([self.name, asked], sort_keys=True)
 
     def _measure(self, targets: Targets, params: P) -> Verdict:
         """Measure, and say whether what was measured is as the parameters ask."""

@@ -400,6 +400,7 @@ class Integrity(Probe[IntegrityParams]):
     Params = IntegrityParams
     requires = Requires((FIND,))
     reports = frozenset({"added", "removed", "changed", "too_large"})
+    commands = 2
 
     def describe(self, params: IntegrityParams) -> str:
         """One sentence that says what the probe asks with these parameters."""
@@ -409,6 +410,10 @@ class Integrity(Probe[IntegrityParams]):
     def compared(self, params: IntegrityParams) -> tuple[str, ...]:
         """The paths."""
         return params.paths
+
+    def longest(self, params: IntegrityParams) -> int:
+        """`IN_ALL`, and the two of a listing that has begun when that is over."""
+        return IN_ALL + super().longest(params)
 
     def _measure(self, targets: Targets, params: IntegrityParams) -> Verdict:
         node, until = targets.node(params.node), monotonic() + IN_ALL
@@ -447,6 +452,7 @@ class FileUnchanged(Probe[UnchangedParams]):
     requires = Requires((FIND,))
     reports = frozenset({"state"})
     words = frozenset({"absent", "changed", "unchanged"})
+    commands = 2
 
     def describe(self, params: UnchangedParams) -> str:
         """One sentence that says what the probe asks with these parameters."""

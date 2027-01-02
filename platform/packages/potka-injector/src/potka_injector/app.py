@@ -25,8 +25,6 @@ closed list.
 
 from __future__ import annotations
 
-import asyncio
-import contextvars
 import logging
 import threading
 import time
@@ -39,13 +37,21 @@ from typing import Any, ClassVar, Final
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse
 from potka_core.events import Event, new_event
-from potka_core.ids import check_id
+from potka_core.limits import Limit
 from potka_core.logging import log_context
 from potka_core.orchestrator import Orchestrator
 from potka_core.restricted import Restricted
-from potka_core.service import BROKEN, NoResult, OneAtATime, Standing, application, asked
+from potka_core.service import (
+    NoResult,
+    OneAtATime,
+    Standing,
+    application,
+    asked,
+    run_named,
+    worked,
+)
 
-from potka_injector.phases import PHASES, Limit, Outcome, Phase, Work
+from potka_injector.phases import PHASES, Outcome, Phase, Work
 from potka_injector.requests import Asked
 from potka_injector.settings import BODY_LIMIT
 
@@ -162,17 +168,9 @@ class Injector:
         with log_context(run_id=run_id):
             began = time.monotonic()
             log.info("%s begins", phase)
-            within = contextvars.copy_context()
-            outcome: Outcome | None = None
-            try:
-                outcome = await asyncio.get_running_loop().run_in_executor(
-                    self._threads, within.run, self._work, phase, run_id, given, limit
-                )
-            except Exception as error:
-                log.error("%s ended with an error of its own: %s", phase, type(error).__name__)
-            if outcome is None:
-                # Not that error: whoever logs it writes its frames, which name the primitive.
-                raise NoResult(BROKEN)
+            outcome = await worked(
+                self._threads, log, phase, lambda: self._work(phase, run_id, given, limit)
+            )
             run.done = outcome.done
             how = "done" if outcome.failure is None else outcome.failure.cause
             log.info("%s ended after %.1f s: %s", phase, time.monotonic() - began, how)
@@ -195,21 +193,8 @@ def _route(app: FastAPI, injector: Injector, phase: Phase) -> None:
     async def answer(run_id: str, request: Request) -> Response:
         await injector.standing.known()
         given = Restricted(await asked(Asked, request, BODY_LIMIT))
-        outcome = await injector.phase(phase, _run(run_id), given)
+        outcome = await injector.phase(phase, run_named(run_id), given)
         said: dict[str, Any] = outcome.model_dump(mode="json")
         if outcome.done:
             del said["failure"]
         return JSONResponse(said)
-
-
-def _run(run_id: str) -> str:
-    """RUN_ID, when it has the form of a run's.
-
-    Raises:
-        NoResult: ``bad_request``.
-    """
-    try:
-        return check_id(run_id)
-    except ValueError:
-        pass
-    raise NoResult("bad_request")

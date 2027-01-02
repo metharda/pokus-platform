@@ -70,7 +70,7 @@ OTHERS = tuple(
 """Every other service of the platform."""
 CAP, COUNT, GRACE = 100_000, 300_000, 15
 PASSWORD = "a-password-of-the-tests"  # noqa: S105 (of a role that exists in no database)
-"""The executor's database password in host files that name no database."""
+"""A service's database password in host files that name no database."""
 HARNESS = """
 import importlib, sys
 from pathlib import Path
@@ -80,7 +80,7 @@ if len(sys.argv) > 3:
     potka_core.server.GRACE_SECONDS = float(sys.argv[3])
 potka_core.principals.PATH = host / "principals.json"
 potka_core.endpoints.PATH = host / "endpoints.toml"
-if sys.argv[2] == "potka_executor":
+if sys.argv[2] in ("potka_executor", "potka_verifier"):
     import potka_db.connection
     potka_db.connection.PASSWORD_DIR = host / "postgres"
 sys.exit(importlib.import_module(sys.argv[2] + ".main").main())
@@ -313,7 +313,7 @@ def host_files(
     the certificates in DIRECTORY, and, with DATABASE, that database
     through the socket directory SOCKET_DIR
     (`potka_testing.postgres.socket_directory`), which must then be given.
-    The executor's database password and the Incus certificate of ACCOUNT
+    The Incus certificate of ACCOUNT and the password of its database role
     are written beside it.
     """
     text = (FIXTURES / "endpoints.toml").read_text(encoding="utf-8")
@@ -321,18 +321,18 @@ def host_files(
         'url = "http://127.0.0.1:8181"': f'url = "{opa_url}"',
         'cert_dir = "/etc/pinka/incus"': f'cert_dir = "{directory / "incus"}"',
     }
-    password = PASSWORD
+    role, password = account.replace("-", "_"), PASSWORD
     if database is not None:
         assert socket_dir is not None
         changes['socket_dir = "/run/pinka/postgres"'] = f'socket_dir = "{socket_dir}"'
         changes['database = "potka"'] = f'database = "{database.name}"'
-        password = database.passwords["potka_exec"]
+        password = database.passwords[role]
     for old, new in changes.items():
         assert text.count(old) == 1, old
         text = text.replace(old, new)
     (directory / "endpoints.toml").write_text(text, encoding="utf-8")
     (directory / "postgres").mkdir()
-    (directory / "postgres" / "potka_exec").write_text(password + "\n", encoding="utf-8")
+    (directory / "postgres" / role).write_text(password + "\n", encoding="utf-8")
     certificate(directory / "incus" / account)
 
 

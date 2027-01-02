@@ -12,6 +12,7 @@ import posixpath
 import re
 from typing import Annotated, Final
 
+from potka_incus.client import NAME_RE
 from pydantic import AfterValidator, Field
 
 # The directories no path of a step may lie in: what is there is no file of a disk.
@@ -81,6 +82,14 @@ def _unprotected(value: str) -> str:
     return value
 
 
+def _instance(value: str) -> str:
+    if NAME_RE.fullmatch(value) is None:
+        raise ValueError("not an instance's name")
+    return value
+
+
+Instance = Annotated[str, AfterValidator(_instance)]
+"""The name of an instance, as Incus takes one."""
 Alias = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]{0,14}$")]
 """A node's neutral alias."""
 AbsolutePath = Annotated[str, Field(max_length=4096), AfterValidator(_path)]

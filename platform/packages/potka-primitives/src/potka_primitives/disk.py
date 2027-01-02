@@ -345,6 +345,7 @@ class DiskUsageBelow(Probe[UsageParams]):
     expects = frozenset({"percent", "below"})
     # The use is Incus's to say: nothing reaches the target.
     asks_target = False
+    commands = 0
 
     def describe(self, params: UsageParams) -> str:
         """One sentence that says what the probe asks with these parameters."""

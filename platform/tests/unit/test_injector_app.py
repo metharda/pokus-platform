@@ -12,9 +12,10 @@ from typing import Any
 
 import pytest
 from potka_core.ids import new_id
+from potka_core.limits import Limit
 from potka_core.logging import CONTEXT
 from potka_core.restricted import Restricted
-from potka_injector.phases import PHASES, Failure, Limit, Outcome
+from potka_injector.phases import PHASES, Failure, Outcome
 from potka_injector.requests import Asked
 from potka_injector.settings import BODY_LIMIT
 from potka_testing.injector import RUN, UNIT, body, served
@@ -230,10 +231,26 @@ def test_a_limit_is_over_by_the_clock_and_never_below_nothing() -> None:
     at = [100.0]
     limit = Limit(5, threading.Event(), lambda: at[0])
     assert limit.left() == 5
+    # A part of it ends with it at the latest.
+    assert (limit.within(3).left(), limit.within(7).left()) == (3, 5)
     at[0] = 104.0
     assert (limit.left(), limit.over()) == (1, None)
     at[0] = 106.0
     assert (limit.left(), limit.over()) == (0, "timeout")
+
+
+def test_a_rest_ends_with_the_limit_and_with_the_stop() -> None:
+    waited: list[float | None] = []
+
+    class Stop(threading.Event):
+        def wait(self, timeout: float | None = None) -> bool:
+            waited.append(timeout)
+            return True
+
+    limit = Limit(5, Stop(), lambda: 100.0)
+    for seconds in (2, 7, -1):
+        limit.rest(seconds)
+    assert waited == [2, 5, 0]
 
 
 def test_a_stop_that_comes_while_it_is_asked_for_is_not_told_as_the_time() -> None:

@@ -19,13 +19,14 @@ from typing import Any
 import httpx
 from potka_core.client import async_client
 from potka_core.ids import new_id
+from potka_core.limits import Limit
 from potka_core.orchestrator import Orchestrator
 from potka_core.peer import allowlist
 from potka_core.restricted import Restricted
 from potka_core.server import Gate
 from potka_core.service import Standing
 from potka_injector.app import Injector, applications
-from potka_injector.phases import Limit, Outcome, Phase, Work
+from potka_injector.phases import Outcome, Phase, Work
 from potka_injector.requests import Asked
 
 from potka_testing.executor import ORCHESTRATOR, PRINCIPALS, asking

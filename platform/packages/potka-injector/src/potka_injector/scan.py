@@ -1,12 +1,13 @@
 """The traces of an injection in a node: the shell histories, and the scan for what tells of it.
 
-Three kinds of words are looked for: the names of the platform, a scenario's
-ID by its form, and the names of the library's primitives. They are looked
-for in the names of all files, in the contents of the places below and of
-what the agent may read, in every file that changed since the run's setup
-began, in where links lead, in the journal, in the processes with their
-environments, in systemd's environment, and in what the node says of its
-mounts and disks.
+What is looked for is the library's to say (`potka_primitives.traces`): the
+names of the platform, a scenario's ID by its form, and the names of its
+primitives. They are looked for in the names of all files, in the contents
+of the places below and of what the agent may read, in every file that
+changed since the run's setup began, in where links lead, in the journal, in
+the processes with their environments, in systemd's environment, and in what
+the node says of its own name, its mounts, its disks and its network's
+interfaces.
 
 A name of the platform is found wherever it stands. Of the other two only
 what was not there when the setup began counts, since an untouched system
@@ -28,20 +29,17 @@ import math
 import re
 import time
 from collections.abc import Iterable, Sequence
-from typing import Final, Literal, NamedTuple
+from typing import Final, NamedTuple
 
+from potka_core.limits import Limit
 from potka_primitives.base import Program
 from potka_primitives.context import Node
 from potka_primitives.errors import Refusal
 from potka_primitives.library import PRIMITIVES
 from potka_primitives.placing import AT_ONCE, homes
+from potka_primitives.traces import NAMES, Kind, words
 from potka_primitives.trees import FIND, GONE
 
-from potka_injector.phases import Limit
-
-Kind = Literal["platform_name", "scenario_id", "primitive_name"]
-KINDS: Final[tuple[Kind, ...]] = ("platform_name", "scenario_id", "primitive_name")
-NAMES: Final = ("pokus", "pinka", "potka")
 PROGRAMS: Final[tuple[Program, ...]] = (
     FIND,
     Program("cat", "coreutils"),
@@ -87,6 +85,7 @@ PLACES: Final = (
     "/srv",
     "/tmp",  # noqa: S108 (read only)
     "/usr/local",
+    "/var/lib/docker/containers",
     "/var/log",
     "/var/spool",
     "/var/tmp",  # noqa: S108 (read only)
@@ -97,8 +96,13 @@ KERNEL: Final = ("/proc", "/sys", "/dev/.incus-mounts", "/dev/.lxc")
 Incus lets containers nest; and Incus's own place, which no one in a container may list."""
 NAMESPACES: Final = ("/run/docker/netns", "/run/netns")
 """Whose files are namespaces, which have a name and cannot be read."""
-JOURNALS: Final = ("/run/log/journal", "/var/log/journal")
-"""The journal's own files: what they hold is asked of ``journalctl``."""
+JOURNALS: Final = tuple(
+    f"{place}/*.{kind}"
+    for place in ("/run/log/journal", "/var/log/journal")
+    for kind in ("journal", "journal~")
+)
+"""The journal's own files, and no other beside them: what they hold is asked of
+``journalctl``."""
 TEXTS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     (
         "the journal",
@@ -106,14 +110,18 @@ TEXTS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
             "journalctl",
             "--no-pager",
             "--quiet",
+            "--namespace=*",
             "--output=cat",
-            "--output-fields=MESSAGE,SYSLOG_IDENTIFIER,_CMDLINE",
+            "--output-fields=MESSAGE,SYSLOG_IDENTIFIER,_COMM,_CMDLINE",
         ),
     ),
-    ("the processes", ("ps", "axww", "-o", "args=")),
+    ("the processes", ("ps", "axww", "-o", "comm=", "-o", "args=")),
     (
-        "the mounts and the disks",
-        ("cat", "--", "/proc/1/mountinfo", "/proc/cmdline", "/proc/partitions", "/proc/swaps"),
+        "the host's name, the mounts, the disks and the network's interfaces",
+        (
+            *("cat", "--", "/proc/sys/kernel/hostname", "/proc/1/mountinfo", "/proc/cmdline"),
+            *("/proc/partitions", "/proc/swaps", "/proc/1/net/dev"),
+        ),
     ),
     (
         "the disks' names",
@@ -137,9 +145,6 @@ HANDED_IN_A_VM: Final = "/etc/otel-agent/resource.env"
 """The same in a virtual machine, which has both."""
 MOST_HANDED: Final = 64 * 1024
 
-_NAME: Final = re.compile("|".join(NAMES).encode(), re.IGNORECASE)
-_ID: Final = re.compile(rb"[A-Z0-9]{1,64}-[0-9]{3}(?![0-9])")
-_PRIMITIVE: Final = re.compile(b"|".join(re.escape(name.encode()) for name in sorted(PRIMITIVES)))
 _SECONDS: Final = re.compile(r"([0-9]{1,12})\n")
 _FOUND: Final = re.compile(rb"([^\0]+)\0([^\n]*)\n")
 
@@ -168,19 +173,6 @@ class Match(NamedTuple):
     word: str
 
 
-def words(text: bytes) -> set[tuple[Kind, str]]:
-    """Every word of the three kinds in TEXT."""
-    found: set[tuple[Kind, str]] = {
-        ("platform_name", one.group().decode()) for one in _NAME.finditer(text)
-    }
-    for one in _ID.finditer(text):
-        # An ID begins with a letter: digits before it are none of it.
-        word = one.group().decode().lstrip("0123456789")
-        if not word.startswith("-"):
-            found.add(("scenario_id", word))
-    return found | {("primitive_name", one.group().decode()) for one in _PRIMITIVE.finditer(text)}
-
-
 def _matches(place: str, text: bytes) -> set[Match]:
     return {Match(place, kind, word) for kind, word in words(text)}
 
@@ -207,9 +199,12 @@ def of_contents(
     SINCE, only files that changed after that second are read.
     """
     changed = [] if since is None else ["-newerct", f"@{since}"]
+    # A pattern is for files: a directory with such a name is looked into.
+    files = {one: ("-type", "f") if "*" in one else () for one in away}
+    passed = [word for one in away for word in ("-o", *files[one], "-path", one)][1:]
     grep = ["grep", "--text", "--only-matching", "--with-filename", "--null", "--devices=skip"]
     return [
-        *("find", "-H", *places, *_any("-path", away), "-prune", "-o", "-type", "f", *changed),
+        *("find", "-H", *places, "(", *passed, ")", "-prune", "-o", "-type", "f", *changed),
         *("-size", f"-{LARGEST + 1}c", "-exec", *grep),
         *("--extended-regexp", "-e", _IN_CONTENTS, "--", "{}", "+"),
     ]

@@ -14,9 +14,9 @@ from typing import Any
 import pytest
 from potka_core.catalog.base import ScenarioId
 from potka_core.images import load_table
+from potka_core.limits import Limit, Over
 from potka_incus.inside import Ended
 from potka_injector import scan as scans
-from potka_injector.phases import Limit, Over
 from potka_injector.scan import (
     ENVIRONMENTS,
     HANDED,
@@ -36,13 +36,13 @@ from potka_injector.scan import (
     scan,
     set_back,
     without_handed,
-    words,
 )
 from potka_primitives.base import BASE_IMAGE
 from potka_primitives.context import ENVIRONMENT, Node
 from potka_primitives.errors import Refusal
 from potka_primitives.library import PRIMITIVES
 from potka_primitives.placing import AT_ONCE
+from potka_primitives.traces import words
 from potka_primitives.trees import GONE
 from potka_testing.target_scan import Scanned
 from potka_testing.targets import inside, run
@@ -186,11 +186,19 @@ def test_the_real_find_reads_no_pipe_no_link_below_a_place_and_nothing_put_away(
         largest.write(b"pinka")
         largest.truncate(scans.LARGEST)
     (tree / "etc/deep/all").unlink()
-    away = [str(tree / "etc/put"), str(tree / "etc/one")]
+    (tree / "etc/put.d/deep").mkdir(parents=True)
+    (tree / "etc/put.d/deep/one.journal").write_text("potka")
+    (tree / "etc/put.d/two.journal").mkdir()
+    (tree / "etc/put.d/two.journal/note").write_text("potka")
+    away = [str(tree / "etc/put"), str(tree / "etc/one"), str(tree / "etc/put.d/*.journal")]
     said = real(of_contents([str(tree / "etc"), str(tree / "place"), str(tree / "none")], away))
     # A place that is not there is the one thing that is said, and passed over.
     assert said.returncode == 1 and GONE.fullmatch(said.stderr), said.stderr
-    assert found_in(said, tree) == {("etc/largest", "pinka"), ("place/beside", "potka")}
+    assert found_in(said, tree) == {
+        ("etc/largest", "pinka"),
+        ("etc/put.d/two.journal/note", "potka"),
+        ("place/beside", "potka"),
+    }
 
 
 def test_the_real_find_ends_with_1_when_nothing_is_found(tree: Path) -> None:
@@ -253,13 +261,24 @@ def test_the_real_ps_shows_the_environment_of_a_process() -> None:
     (line,) = lines
     assert said.returncode == 0 and b"OTEL_RESOURCE_ATTRIBUTES=" + VALUE.encode() in line
     assert words(without_handed(line, VALUE)) == {("platform_name", "pokus")}
-    # The other list has the command lines alone.
-    assert b"/usr/bin/cat" in command_lines
+    # The other list has each process's own name and its command line, and no more.
+    assert [b"cat", b"/usr/bin/cat"] in [one.split() for one in command_lines]
 
 
-def test_what_the_kernel_says_of_mounts_and_disks_can_be_read() -> None:
+def test_the_real_journalctl_takes_what_it_is_asked(tmp_path: Path) -> None:
+    asked = list(dict(TEXTS)["the journal"])
+    said = real([*asked, f"--directory={tmp_path}"])
+    assert (said.returncode, said.stdout, said.stderr) == (0, b"", b"")
+    assert real([*asked, f"--directory={tmp_path}", "--no-such-option"]).returncode == 1
+
+
+def test_what_the_kernel_says_of_name_mounts_disks_and_interfaces_can_be_read() -> None:
     texts = dict(TEXTS)
-    assert real(list(texts["the mounts and the disks"])).returncode == 0
+    about = "the host's name, the mounts, the disks and the network's interfaces"
+    said = real(list(texts[about]))
+    assert said.returncode == 0 and said.stdout.startswith(f"{os.uname().nodename}\n".encode())
+    lines = [one.split() for one in said.stdout.splitlines()]
+    assert any(b"lo:" in one[:1] for one in lines) and any(b"/proc" in one[4:5] for one in lines)
     names = real(list(texts["the disks' names"]))
     assert names.returncode in (0, 1)
     assert not names.stderr or GONE.fullmatch(names.stderr), names.stderr
@@ -402,12 +421,33 @@ def test_what_is_no_file_is_not_read_as_one(lab: tuple[Node, Scanned]) -> None:
     node, programs = lab
     since = clock(node, limit())
     kernel = ("/proc/1", "/sys", "/dev/.incus-mounts", "/dev/.lxc/proc/1")
-    for path in (*JOURNALS, *kernel, *NAMESPACES):
+    for path in (*kernel, *NAMESPACES, "/run/log/journal/ab", "/var/log/journal"):
         put(programs, f"{path}/system.journal")
+    put(programs, "/var/log/journal/ab/user-1000.journal~")
     assert scanned(node) == scanned(node, since=since.second) == set()
     # What cannot be read there has a name all the same.
     put(programs, f"{NAMESPACES[0]}/potka")
     assert scanned(node) == {Match(f"{NAMESPACES[0]}/potka", "platform_name", "potka")}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/var/log/journal/note.txt",
+        "/var/log/journal/ab.journal/note",
+        "/run/log/journal/ab/note",
+        "/var/lib/docker/containers/ab/ab-json.log",
+    ],
+)
+def test_a_file_beside_the_journal_s_own_and_what_a_container_wrote_are_read(
+    lab: tuple[Node, Scanned], path: str
+) -> None:
+    node, programs = lab
+    put(programs, path)
+    # It was there before the node was looked at first, and nothing changed it since.
+    since = clock(node, limit())
+    found = {Match(path, "platform_name", "potka")}
+    assert scanned(node) == scanned(node, since=since.second) == found
 
 
 FIRST_WORDS = [

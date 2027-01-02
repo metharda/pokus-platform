@@ -13,21 +13,24 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 import time
 from collections.abc import AsyncIterator, Callable, Coroutine, Mapping
+from concurrent.futures import Executor
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any, ClassVar, Final
+from typing import Annotated, Any, ClassVar, Final
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from pydantic import Field
 from starlette.exceptions import HTTPException
 
 from potka_core.bodies import Model, read, taken
 from potka_core.events import new_event
-from potka_core.ids import new_id
+from potka_core.ids import check_id, new_id
 from potka_core.orchestrator import STARTED, Orchestrator
 
 NOT_FOUND: Final = "not_found"
@@ -182,12 +185,15 @@ class Standing:
         return reason
 
 
+_UTC: Final = r"^[0-9]{4}(-[0-9]{2}){2}T[0-9]{2}(:[0-9]{2}){2}\.[0-9]{6}Z$"
+
+
 class Moment(Model):
     """A time, twice: for a reader, and for a difference that no change of the clock can touch."""
 
-    utc: str
+    utc: Annotated[str, Field(pattern=_UTC)]
     """In UTC, to the microsecond."""
-    monotonic_ns: int
+    monotonic_ns: Annotated[int, Field(ge=0)]
     """The host's monotonic clock, which its services share."""
 
 
@@ -233,6 +239,39 @@ class OneAtATime:
         """Back when no run has work, however each ended; whoever waits here ends none of it."""
         while self._running:
             await asyncio.wait(list(self._running.values()))
+
+
+async def worked[T](threads: Executor, log: logging.Logger, what: str, work: Callable[[], T]) -> T:
+    """WORK's result, done in one of THREADS, whose log lines have this task's context.
+
+    Raises:
+        NoResult: WORK's own, or ``internal_error`` when it ended with any
+            other error: LOG says that WHAT did, and the error's kind alone.
+    """
+    within = contextvars.copy_context()
+    refused: NoResult
+    try:
+        return await asyncio.get_running_loop().run_in_executor(threads, within.run, work)
+    except NoResult as error:
+        refused = type(error)(error.word)
+    except Exception as error:
+        log.error("%s ended with an error of its own: %s", what, type(error).__name__)
+        refused = NoResult(BROKEN)
+    # Not the error itself: whoever logs one writes its frames, which name what was asked.
+    raise refused
+
+
+def run_named(run_id: str) -> str:
+    """RUN_ID, as a path has it, when it has the form of a run's.
+
+    Raises:
+        NoResult: ``bad_request``.
+    """
+    try:
+        return check_id(run_id)
+    except ValueError:
+        pass
+    raise NoResult("bad_request")
 
 
 async def asked[M: Model](model: type[M], request: Request, most: int) -> M:

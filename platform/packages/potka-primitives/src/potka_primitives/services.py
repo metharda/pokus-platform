@@ -493,6 +493,7 @@ class ContainerState(Probe[ContainerStateParams]):
     reports = frozenset({"daemon_active_state", "state", "timed_out", "unreached"})
     expects = frozenset({"state"})
     words = frozenset({*ACTIVE_STATES, *CONTAINER_STATES, ABSENT})
+    commands = 3
 
     def describe(self, params: ContainerStateParams) -> str:
         """One sentence that says what the probe asks with these parameters."""
@@ -595,6 +596,7 @@ class PgReady(Probe[ReadyParams]):
     requires = Requires((ID, PG_ISREADY), service="postgresql")
     reports = frozenset({"status", "timed_out", "no_user"})
     expects = frozenset({"ready"})
+    commands = 3
 
     def describe(self, params: ReadyParams) -> str:
         """One sentence that says what the probe asks with these parameters."""
@@ -682,6 +684,7 @@ class PgQuery(Probe[QueryParams]):
     Params = QueryParams
     requires = Requires((ID, PSQL), service="postgresql")
     reports = frozenset({"status", "timed_out", "no_user"})
+    commands = 3
 
     def describe(self, params: QueryParams) -> str:
         """One sentence that says what the probe asks with these parameters."""

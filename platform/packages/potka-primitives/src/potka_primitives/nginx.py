@@ -415,6 +415,7 @@ class NginxConfigValid(Probe[ValidParams]):
     requires = Requires((SYSTEMCTL, Program("nginx", "nginx")), service="nginx")
     reports = frozenset({"status", "service_down", "timed_out"})
     expects = frozenset({"valid"})
+    commands = 2
 
     def describe(self, params: ValidParams) -> str:
         """One sentence that says what the probe asks with these parameters."""

@@ -1,8 +1,8 @@
 """Ground-truth blindness in the database: grants, views, the restricted schema, sealing.
 
 ``restricted`` is unreadable by every role without a grant on it (the
-agent-facing, researcher and Grafana roles, and the restricted operators,
-which have none yet); no view or function in ``public`` depends on it; the privileges
+agent-facing, researcher and Grafana roles, and the restricted operators);
+no view or function in ``public`` depends on it; the privileges
 the migrations grant are exactly the services' needs, to the role names
 pokus-infrastructure renders; infra's own restricted-schema check finds
 nothing; a run's scenario reaches ``public`` only by sealing.
@@ -55,7 +55,7 @@ SEAL_PARAMS = {"at": SEALED_AT, "artifact": ARTIFACT, "head": HEAD, "run": RUN}
 # The column grants that may exist (the checks of sealed runs need them).
 COLUMN_GRANTS = {
     (role, "public.runs", column, "SELECT")
-    for role in ("potka_inference_broker", "potka_sandbox_operator")
+    for role in ("potka_inference_broker", "potka_sandbox_operator", "potka_restricted_operator")
     for column in ("id", "sealed_at")
 } | {
     ("potka_sandbox_operator", "public.tool_calls", column, "SELECT") for column in ("id", "run_id")
@@ -74,6 +74,7 @@ def expected_grants() -> set[tuple[str, str, str]]:
     grant("potka_controller", "SELECT INSERT", RESTRICTED_TABLES, "restricted")
     grant("potka_inference_broker", "INSERT", ["llm_calls", "llm_usage"])
     grant("potka_sandbox_operator", "INSERT", ["tool_calls", "policy_decisions", "executions"])
+    grant("potka_restricted_operator", "INSERT", ["probe_results"])
     grant("potka_restricted_reader", "SELECT", PUBLIC_TABLES)
     grant("potka_restricted_reader", "SELECT", RESTRICTED_TABLES, "restricted")
     grant("potka_restricted_reader", "INSERT", ["evaluations", "eval_snapshots"])

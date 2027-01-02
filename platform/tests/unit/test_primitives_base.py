@@ -336,8 +336,9 @@ def test_a_class_that_is_no_step_does_not_load() -> None:
             type("Other", (Primitive,), body(**{call: lambda self: None}))
         with pytest.raises(TypeError, match=f"replaces {call}"):
             type("Deeper", (Note,), {call: lambda self: None})
-    with pytest.raises(TypeError, match="replaces run"):
-        type("Other", (Probe,), body(run=lambda self: None))
+    for call in ("run", "asks"):
+        with pytest.raises(TypeError, match=f"replaces {call}"):
+            type("Other", (Probe,), body(**{call: lambda self: None}))
     # Whoever in a class's bases defines the call, and whatever else is the base classes' own.
     mixin = type("Mixin", (), {"apply": lambda self, targets, params: {}})
     with pytest.raises(TypeError, match="replaces apply"):

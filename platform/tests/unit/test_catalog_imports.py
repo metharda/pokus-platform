@@ -178,6 +178,15 @@ def test_the_injector_reaches_neither_the_catalog_nor_the_database() -> None:
         assert other_means(known[name]) == [], name
 
 
+def test_the_verifier_reaches_the_database_and_not_the_catalog() -> None:
+    known = modules(PACKAGES)
+    reached = reachable("potka_verifier.main", known)
+    assert catalog_modules(reached) == []
+    assert {f"{FAULTS}.library", "potka_incus.client", "potka_db.probes"} <= reached
+    for name in sorted(reached):
+        assert other_means(known[name]) == [], name
+
+
 def test_other_means_of_importing_are_found(tmp_path: Path) -> None:
     source = tmp_path / "module.py"
     source.write_text(

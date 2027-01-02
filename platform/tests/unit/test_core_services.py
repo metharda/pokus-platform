@@ -54,7 +54,7 @@ sys.addaudithook(refuse_bind)
 import potka_core.endpoints, potka_core.principals
 potka_core.principals.PATH = Path(sys.argv[1])
 potka_core.endpoints.PATH = Path(sys.argv[1]).parent / "endpoints.toml"
-if sys.argv[2] == "potka_executor":
+if sys.argv[2] in ("potka_executor", "potka_verifier"):
     import potka_db.connection
     potka_db.connection.PASSWORD_DIR = Path(sys.argv[1]).parent / "postgres"
 sys.exit(importlib.import_module(sys.argv[2] + ".main").main())
@@ -192,7 +192,7 @@ def test_the_service_answers_only_its_clients_and_stops_cleanly(
 ) -> None:
     if how == "potka-agent" and ROOT:
         pytest.skip("the agent's sockets admit only the agent's UID, which root cannot be")
-    if service in ("exec", "inject"):
+    if service in ("exec", "inject", "verify"):
         host_files(tmp_path, account=f"potka-{service}")
     proc, paths = start(service, principals_for(tmp_path, admitted, how))
     try:
