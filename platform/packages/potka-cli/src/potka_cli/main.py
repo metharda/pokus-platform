@@ -149,11 +149,7 @@ def _step_view(step: type[Step[Any]]) -> StepView:
 
     def asks(params: Mapping[str, JsonValue]) -> str | None:
         fits = fitting(params)
-        if fits is None or not fits[0].asks_target:
-            return None
-        probe, model = fits
-        asked = model.model_dump(mode="json", exclude=set(probe.expects))
-        return json.dumps([probe.name, asked], sort_keys=True)
+        return None if fits is None else fits[0].asks(fits[1])
 
     def files(params: Mapping[str, JsonValue]) -> tuple[str, ...]:
         try:

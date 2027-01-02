@@ -36,7 +36,7 @@ from potka_primitives.base import (
     Requires,
     Verdict,
 )
-from potka_primitives.context import Node, Targets
+from potka_primitives.context import KILL_AFTER, Node, Targets
 from potka_primitives.errors import Refusal
 from potka_primitives.words import WORDS
 
@@ -168,6 +168,11 @@ class Answer:
         return {"status": self.status, "milliseconds": self.milliseconds, "bytes": len(self.body)}
 
 
+def _limit(within_ms: int) -> int:
+    """The seconds after which a request's command is ended."""
+    return math.ceil(within_ms / 1000) + SLACK
+
+
 def request(url: Url, address: str, within_ms: int, *more: str) -> list[str]:
     """The curl command for one request to URL at ADDRESS, whatever the URL's host is."""
     place = f"[{address}]" if ":" in address else address
@@ -223,7 +228,7 @@ def ask(
         body, content_type = post
         more += ["--header", f"Content-Type: {content_type}", "--data-raw", body]
     ran = targets.probe_client().run(
-        request(url, node.address, within_ms, *more), limit=math.ceil(within_ms / 1000) + SLACK
+        request(url, node.address, within_ms, *more), limit=_limit(within_ms)
     )
     said = _SAID.fullmatch(ran.stderr)
     known = (0, NO_CONNECTION, NO_ANSWER, TOO_LARGE, *BROKEN)
@@ -318,6 +323,7 @@ class HttpGet(Probe[GetParams]):
     reports = frozenset({"status", "error", "bytes", "milliseconds"})
     words = frozenset(ERRORS)
     expects = frozenset({"status", "error", "body_equals", "body_contains", "body_matches"})
+    commands = 0
 
     def describe(self, params: GetParams) -> str:
         """One sentence that says what the probe asks with these parameters."""
@@ -340,6 +346,11 @@ class HttpGet(Probe[GetParams]):
     def endpoints(self, params: GetParams) -> tuple[Asked, ...]:
         """The one endpoint, spoken to by HTTP."""
         return (Asked(params.endpoint, http=True),)
+
+    def longest(self, params: GetParams) -> int:
+        """The request, and the search for a pattern in what it brought."""
+        search = 0 if params.body_matches is None else GREP_LIMIT + KILL_AFTER
+        return _limit(params.within_ms) + KILL_AFTER + search
 
     def _measure(self, targets: Targets, params: GetParams) -> Verdict:
         node = targets.node(params.node)
@@ -407,6 +418,7 @@ class HttpPost(Probe[PostParams]):
     reports = frozenset({"status", "error", "bytes", "milliseconds"})
     words = frozenset(ERRORS)
     expects = frozenset({"status"})
+    commands = 0
 
     def describe(self, params: PostParams) -> str:
         """One sentence that says what the probe asks with these parameters."""
@@ -418,6 +430,10 @@ class HttpPost(Probe[PostParams]):
     def endpoints(self, params: PostParams) -> tuple[Asked, ...]:
         """The one endpoint, spoken to by HTTP, which keeps nothing."""
         return (Asked(params.endpoint, http=True, keeps_nothing=True),)
+
+    def longest(self, params: PostParams) -> int:
+        """The request."""
+        return _limit(params.within_ms) + KILL_AFTER
 
     def _measure(self, targets: Targets, params: PostParams) -> Verdict:
         node = targets.node(params.node)
@@ -505,6 +521,7 @@ class HttpRedirectChain(Probe[RedirectParams]):
     reports = frozenset({"redirects", "stopped_by", "status", "error", "bytes", "milliseconds"})
     words = frozenset({*ERRORS, "answer", "cycle", "most", "request", "target"})
     expects = frozenset({"first", "status", "cycle"})
+    commands = 0
 
     def describe(self, params: RedirectParams) -> str:
         """One sentence that says what the probe asks with these parameters."""
@@ -518,6 +535,10 @@ class HttpRedirectChain(Probe[RedirectParams]):
     def endpoints(self, params: RedirectParams) -> tuple[Asked, ...]:
         """The endpoint asked first, spoken to by HTTP."""
         return (Asked(params.endpoint, http=True),)
+
+    def longest(self, params: RedirectParams) -> int:
+        """The first request, and one for each redirect."""
+        return (params.most + 1) * (_limit(params.within_ms) + KILL_AFTER)
 
     @staticmethod
     def _next(targets: Targets, start: _Hop, hop: _Hop, location: str) -> _Hop | None:
@@ -627,6 +648,7 @@ class HttpRoundtrip(Probe[RoundtripParams]):
     requires = Requires(from_client=(CURL,))
     reports = frozenset({"stopped_by", "status", "error", "bytes", "milliseconds"})
     words = frozenset({*ERRORS, "send", "read", "value", "nothing"})
+    commands = 0
 
     def describe(self, params: RoundtripParams) -> str:
         """One sentence that says what the probe asks with these parameters."""
@@ -638,6 +660,10 @@ class HttpRoundtrip(Probe[RoundtripParams]):
     def endpoints(self, params: RoundtripParams) -> tuple[Asked, ...]:
         """The two endpoints, spoken to by HTTP."""
         return (Asked(params.send, http=True), Asked(params.read, http=True))
+
+    def longest(self, params: RoundtripParams) -> int:
+        """Both requests."""
+        return 2 * (_limit(params.within_ms) + KILL_AFTER)
 
     def _measure(self, targets: Targets, params: RoundtripParams) -> Verdict:
         node = targets.node(params.node)
@@ -686,6 +712,7 @@ class TcpConnect(Probe[ConnectParams]):
     requires = Requires(from_client=(NC,))
     reports = frozenset({"status"})
     expects = frozenset({"open"})
+    commands = 0
 
     def describe(self, params: ConnectParams) -> str:
         """One sentence that says what the probe asks with these parameters."""
@@ -698,6 +725,10 @@ class TcpConnect(Probe[ConnectParams]):
     def endpoints(self, params: ConnectParams) -> tuple[Asked, ...]:
         """The one endpoint, whatever is spoken there."""
         return (Asked(params.endpoint),)
+
+    def longest(self, params: ConnectParams) -> int:
+        """The connection."""
+        return params.within_s + SLACK + KILL_AFTER
 
     def _measure(self, targets: Targets, params: ConnectParams) -> Verdict:
         node = targets.node(params.node)

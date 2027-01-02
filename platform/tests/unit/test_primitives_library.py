@@ -307,6 +307,25 @@ def test_a_probe_changes_nothing_and_runs_only_the_programs_it_names(
     assert beside.executions[len(before) :] == before
 
 
+@pytest.mark.parametrize("name", sorted(PROBES))
+def test_a_probe_s_longest_time_is_that_of_all_its_commands(name: str) -> None:
+    fake, targets, _ = prepared()
+    probe = library.probe(name)
+    params = probe.parameters({"node": "web", **PROBES[name]})
+    assert probe.run(targets.at("m", agent_works=True), params).outcome == "passed"
+    # Each command is ended at its limit, and killed when it goes on for two seconds.
+    ran = [one.argv for one in (*inside(fake, "web").executions, *asking(fake).executions)]
+    took = sum(int(argv[2].removesuffix("s")) + 2 for argv in ran)
+    # Docker may have to be asked once more, and a redirect followed five times.
+    more = {"container_state": 12, "http_redirect_chain": 5 * 7}
+    # The trees of `integrity` have a minute, and then the two commands of one listing.
+    assert probe.longest(params) == (84 if name == "integrity" else took + more.get(name, 0))
+    # That a node runs nothing is seen where something is run in it: 22 seconds for each of
+    # four commands that Incus waits for, of which 12 are the first one's own.
+    asks_node = bool(inside(fake, "web").executions)
+    assert probe.until_lost() == (4 * 22 - 12 if asks_node else 0)
+
+
 def test_what_is_expected_changes_nothing_that_reaches_a_node() -> None:
     assert set(OTHERWISE) == {name for name, probe in library.PROBES.items() if probe.expects}
     for name, other in OTHERWISE.items():

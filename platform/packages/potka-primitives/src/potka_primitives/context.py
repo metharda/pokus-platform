@@ -62,6 +62,9 @@ KEEP: Final = 1024 * 1024
 # The statuses with which ``timeout`` ends when it ended the command, or had to kill it,
 # and how long after the limit each comes at the earliest.
 AT_THE_LIMIT: Final = {124: 0, 137: KILL_AFTER}
+# The seconds until it is known that Incus runs no command in a node (`Targets.runs_nothing`):
+# a command and three that are tried after it, each waited for beyond the limit it has.
+UNTIL_LOST: Final = GRACE + 3 * (PROBE_LIMIT + KILL_AFTER + GRACE)
 # The statuses with which Incus ends a program that is not there or cannot be run.
 NOT_RUN: Final = (126, 127)
 # The failures of Incus that a node which can run nothing any more would cause.

@@ -67,6 +67,19 @@ def refused(call: Callable[[], Any], reason: str) -> None:
     assert MARK not in f"{failed.value!r} {vars(failed.value)}"
 
 
+def test_a_listing_that_has_begun_when_the_time_is_over_runs_two_commands(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, targets, within, _ = lab()
+    targets = captured(targets, APP)
+    times = iter([0.0, 0.0])
+    monkeypatch.setattr(trees, "monotonic", lambda: next(times, 1e6))
+    before = len(within.executions)
+    assert integrity(targets, APP).reason == "timed_out"
+    assert len(within.executions) - before == 2
+    assert Integrity().longest(Integrity.parameters({"node": "web", "paths": [APP]})) == 60 + 2 * 12
+
+
 def test_a_tree_is_every_entry_with_what_it_is_and_no_time() -> None:
     fake, targets, within, programs = lab()
     within.write(f"{APP}/pipe", b"")
