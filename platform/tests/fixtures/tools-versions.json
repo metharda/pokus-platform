@@ -1,9 +1,9 @@
 {
-  "registry": {"hash": "605c9b4198fb7977046537d8446a3a93e9881e1f29c41516cf4be911d0cc9e7e", "version": 5},
+  "registry": {"hash": "7256f8bba745b9a66f00afdbc67063cf287b8cb3159754abc57f71f14b008a6c", "version": 6},
   "tools": {
     "apply_config_patch": {"does": "0958222458b2c9e12a9c65a982e6fe14d39f38c6a3655ddd9bf15256f2cf2082", "seen": "22cabf4e660f1f797348c2cca79212c9ac8ff8e1ea5112adf3f3354373a08cf2", "version": 4},
-    "check_disk_usage": {"does": "d98e138b529464de3cf224f36756535f01a1887d62c2176273acd748ef1423c1", "seen": "5c4c807ff9d1bce4633084ace662cb6be1476852a3671eda4b50416e8f35bddb", "version": 1},
-    "check_inodes": {"does": "d4dd6425388a0a5b6d87aa6202ddcc24ad47cd49d5d1dcefa6656cfb9c9a1336", "seen": "85bdee2489cfce63f8efdceabec1676febbb56c8181b922b716b36c0bbca3513", "version": 1},
+    "check_disk_usage": {"does": "2730b3af8dbf033bbf9e0ca18ef9d87d51f2c3f8daeafaab268ba48cbf5b81c1", "seen": "5c4c807ff9d1bce4633084ace662cb6be1476852a3671eda4b50416e8f35bddb", "version": 2},
+    "check_inodes": {"does": "bef26e1536a3e59ebdeb0c71159baf9bd9c0ff3049fa8592512380c76ab87215", "seen": "85bdee2489cfce63f8efdceabec1676febbb56c8181b922b716b36c0bbca3513", "version": 2},
     "check_memory": {"does": "504e6b00a08833b9795aba443b710cb781504c4be68139ab8042db2318d23597", "seen": "d546552542623ab70e952270cd3ff7f08e6f0f696662896257b42268855ba8ce", "version": 1},
     "dns_lookup": {"does": "cd3a3923111e03a502be69f5bae0dce61c763125856dd23bec00df0b97e150a9", "seen": "83455278183ccc582618fdd238d632fcf9bc909257cda90774dbb37bd8e18692", "version": 1},
     "docker_inspect": {"does": "c32b69af4b8cc7832600f2f2d198d1d4aa0ab7641fe637706b19918684c4cd0c", "seen": "dcd2f5c0749f20d4b1b4d0220ef96e9f13a7d0c24edc273c9661887fdc13ed3f", "version": 1},

@@ -83,7 +83,7 @@
     max_output_bytes: 32768
 
 - name: check_disk_usage
-  version: 1
+  version: 2
   description: "Show how full each file system of a node is."
   risk: read
   mutating: false
@@ -91,13 +91,13 @@
   args:
     node: {type: string, from: context.nodes, description: "The node."}
   exec:
-    argv: [df, --human-readable, "--output=source,fstype,size,used,avail,pcent,target"]
+    argv: [df, --human-readable, "--output=fstype,size,used,avail,pcent,target"]
     timeout_s: 15
     kill_after_s: 5
     max_output_bytes: 16384
 
 - name: check_inodes
-  version: 1
+  version: 2
   description: "Show how many inodes each file system of a node has used and has left."
   risk: read
   mutating: false
@@ -105,7 +105,7 @@
   args:
     node: {type: string, from: context.nodes, description: "The node."}
   exec:
-    argv: [df, "--output=source,fstype,itotal,iused,iavail,ipcent,target"]
+    argv: [df, "--output=fstype,itotal,iused,iavail,ipcent,target"]
     timeout_s: 15
     kill_after_s: 5
     max_output_bytes: 16384
