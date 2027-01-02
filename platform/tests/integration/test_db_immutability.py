@@ -261,6 +261,8 @@ def test_the_checks_column_grants_are_exactly_these(records: Database) -> None:
     assert set(grants) == {
         ("potka_inference_broker", "runs", "id", "SELECT"),
         ("potka_inference_broker", "runs", "sealed_at", "SELECT"),
+        ("potka_restricted_operator", "runs", "id", "SELECT"),
+        ("potka_restricted_operator", "runs", "sealed_at", "SELECT"),
         ("potka_sandbox_operator", "runs", "id", "SELECT"),
         ("potka_sandbox_operator", "runs", "sealed_at", "SELECT"),
         ("potka_sandbox_operator", "tool_calls", "id", "SELECT"),

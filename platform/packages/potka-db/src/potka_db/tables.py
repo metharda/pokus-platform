@@ -501,7 +501,7 @@ probe_results = Table(
     Column("phase", Text, nullable=False),
     Column("probe", Text, nullable=False),
     Column("params", JSONB, nullable=False),
-    Column("passed", Boolean, nullable=False),
+    Column("passed", Boolean),
     Column("detail", JSONB, nullable=False),
     _artifact("output_artifact"),
     Column("created_at", TIMESTAMPTZ, nullable=False),

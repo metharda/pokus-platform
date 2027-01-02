@@ -283,14 +283,14 @@ class Execution:
             object.__setattr__(self, "post_check", checked)
 
 
-class Records:
-    """The writer of a call's records, as the role its engine connects with."""
+class Writer:
+    """What writes records, as the role its engine connects with: each in one transaction."""
 
     def __init__(self, engine: Engine, timeout_s: int = TIMEOUT_S) -> None:
         """Write through ENGINE.
 
         Args:
-            engine: An engine of the role that writes the three tables.
+            engine: An engine of the role that writes the records.
             timeout_s: The seconds one insert has.
         """
         self._engine: Final = engine
@@ -325,6 +325,10 @@ class Records:
             RecordError: It did not answer.
         """
         self._write(select(literal(1)))
+
+
+class Records(Writer):
+    """The writer of a call's records."""
 
     def tool_call(self, row: ToolCall) -> int:
         """Record a call.
